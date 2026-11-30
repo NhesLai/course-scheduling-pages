@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { academicYearToday, yearRange, demoState, clone, validateState, placementErrors, audit, totalPeriods, placedPeriods } from '../src/engine.js';
-import { createYearState, restoreWorkspace, readBackup } from '../src/workspace.js';
+import { createYearState, applyYearRolloverRules, restoreWorkspace, readBackup } from '../src/workspace.js';
 import { solve } from '../src/solver.js';
 
 test('academic years change on August 1 in Taiwan, not January 1', () => {
@@ -65,6 +65,22 @@ test('legacy workspaces migrate while multiple years and backups remain separate
   assert.equal(restored.activeYear, '116');
   assert.equal(readBackup({ workspaceVersion: 1, years: [old, next] }).length, 2);
   assert.throws(() => readBackup({ workspaceVersion: 1, years: [old, old] }), /重複學年度/);
+});
+
+test('existing empty years can apply rollover rules without changing their other settings', () => {
+  const source = demoState(); source.lessons = []; source.settings.academicYear = 116;
+  source.classes[0].grade = 2; source.classes[0].homeroomTeacherId = 't0';
+  source.classes[1].homeroomTeacherId = 't1';
+  source.settings.school = '保留新年度校名';
+  source.teachers[0].reductions = [{ id: 'reduction_0', reason: '新年度減課', hours: 1 }];
+  const original = validateState(source), next = applyYearRolloverRules(original);
+  assert.equal(next.classes[0].homeroomTeacherId, '');
+  assert.equal(next.classes[1].homeroomTeacherId, 't1');
+  assert.deepEqual(next.settings, original.settings);
+  assert.deepEqual(next.curriculum, original.curriculum);
+  assert.deepEqual(next.teachers[0].reductions, original.teachers[0].reductions);
+  assert.deepEqual(original, validateState(source));
+  assert.throws(() => applyYearRolloverRules(demoState()), /尚未開始排課/);
 });
 function alternatingState() {
   const s = demoState(); s.lessons = []; s.assignments = s.assignments.slice(0, 2);
