@@ -21,6 +21,39 @@ test('new year copies base data independently and starts with an empty timetable
   assert.ok(fresh.subjects.some(s => s.name === '生活課程'));
   assert.ok(fresh.subjects.every(s => s.domain));
 });
+
+test('year rollover keeps odd-grade homerooms and clears even grades and specialist assignments', () => {
+  const source = demoState(); source.lessons = [];
+  source.teachers = Array.from({ length: 7 }, (_, i) => ({
+    id: `teacher_${i}`, name: `教師 ${i}`, role: i === 6 ? '科任' : '導師', unavailable: [],
+    reductions: [], overtimeConfigured: true,
+    overtime: [{ id: `overtime_${i}`, category: 'project', reason: '前年度專案', hours: 1 }],
+  }));
+  source.classes = Array.from({ length: 6 }, (_, i) => ({
+    id: `class_${i}`, name: `${i + 1}年1班`, grade: i + 1,
+    homeroomTeacherId: `teacher_${i}`, unavailable: [],
+  }));
+  source.assignments = source.classes.flatMap((c, i) => [
+    { id: `homeroom_${i}`, classId: c.id, teacherId: c.homeroomTeacherId, subjectId: 's0', roomId: '', hours: 4, block: 1, week: 'both' },
+    { id: `specialist_${i}`, classId: c.id, teacherId: 'teacher_6', subjectId: 's1', roomId: '', hours: 1, block: 1, week: i % 2 ? 'even' : 'odd' },
+    // A homeroom teacher serving another class is a specialist for that class.
+    { id: `cross_class_${i}`, classId: c.id, teacherId: `teacher_${(i + 1) % 6}`, subjectId: 's2', roomId: '', hours: 1, block: 1, week: 'both' },
+  ]);
+  const original = clone(source), next = createYearState(116, source, true);
+  assert.deepEqual(source, original);
+  assert.equal(next.lessons.length, 0);
+  for (const c of next.classes) {
+    const kept = c.grade % 2 === 1 ? original.classes.find(x => x.id === c.id).homeroomTeacherId : '';
+    assert.equal(c.homeroomTeacherId, kept);
+    const assignments = next.assignments.filter(a => a.classId === c.id);
+    assert.equal(assignments[0].teacherId, kept);
+    assert.ok(assignments.slice(1).every(a => a.teacherId === ''));
+    assert.deepEqual(assignments.map(({ teacherId, ...a }) => a), original.assignments.filter(a => a.classId === c.id).map(({ teacherId, ...a }) => a));
+  }
+  assert.ok(next.teachers.every(t => !t.overtimeConfigured && t.overtime.length === 0));
+  assert.equal(next.teachers.length, original.teachers.length);
+  assert.deepEqual(next.curriculum, validateState(original).curriculum);
+});
 test('legacy workspaces migrate while multiple years and backups remain separate', () => {
   const old = demoState(), next = createYearState(116, old, true);
   const legacy = restoreWorkspace({ state: old, snapshots: [] });
