@@ -30,6 +30,7 @@ test('homeroom bulk assignment fills only unassigned courses and reports missing
 test('teacher load uses 14/19 defaults, adds reduction reasons, and reconciles both overtime categories',()=>{
  const s=demoState();s.classes[0].homeroomTeacherId='t0';
  const t=s.teachers[0];assert.equal(teacherLoad(s,t.id).base,14);assert.equal(teacherLoad(s,'t1').base,19);
+ assert.equal(teacherLoad(s,t.id).entries.length,0);assert.equal(teacherLoad(s,t.id).unallocated,1);
  t.reductions=[{id:'reduction',reason:'行政減課',hours:2}];
  t.overtimeConfigured=true;t.overtime=[{id:'moe',category:'moe',reason:'一般授課超鐘點',hours:2},{id:'project',category:'project',reason:'專案課程授課',hours:1}];
  const x=teacherLoad(s,t.id);assert.equal(x.teaching,15);assert.equal(x.required,12);assert.equal(x.overtime,3);assert.equal(x.unallocated,0);
