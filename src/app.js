@@ -1,6 +1,6 @@
 import { WEEK, COLORS, DOMAINS, WEEK_TYPES, uid, clone, emptyState, entity, assignedPeriods, totalPeriods, placedPeriods, placementErrors, audit, preflight, validateState, demoState, weekMatches, yearRange } from './engine.js';
 import { openStorage, load, save } from './storage.js';
-import { createYearState, restoreWorkspace, backupRecords } from './workspace.js';
+import { createYearState, applyYearRolloverRules, restoreWorkspace, backupRecords } from './workspace.js';
 import { teacherLoad, teacherReport, overtimeCategories, syncCurriculum, assignSubjectTeacher, fillHomeroom } from './management.js';
 import { curriculumView, allocationView, systemView, versionsView } from './admin-views.js';
 import { createXlsx } from './xlsx.js';
@@ -333,7 +333,7 @@ async function importFile(file) {
 }
 function allocationPage(){
   if(!state.subjects.some(s=>s.id===allocationSubject))allocationSubject=state.subjects[0]?.id||'';
-  return allocationView(state,allocationPhase,allocationSubject,allocationTeacher,allocationGrade);
+  return allocationView(state,allocationPhase,allocationSubject,allocationTeacher,allocationGrade,Boolean(years[state.settings.academicYear-1])&&!state.lessons.length);
 }
 function teachersTable(){
   const list=state.teachers.filter(t=>!dataSearch||[t.name,t.role,...state.classes.filter(c=>c.homeroomTeacherId===t.id).map(c=>c.name)].join(' ').includes(dataSearch));
@@ -360,6 +360,14 @@ function applySubjectTeacher(){
   if(!allocationTeacher||!ids.length)return toast('請先選教師，並勾選要授課的班級。',true);
   const r=assignSubjectTeacher(state,allocationTeacher,allocationSubject,ids);
   confirmAction('設定科任配課','將 '+escape(name('teachers',allocationTeacher))+' 設為所選班級「'+escape(name('subjects',allocationSubject))+'」的授課教師，共變更 '+r.changed+' 筆配課。'+(r.removed?'原有 '+r.removed+' 堂課會退回待排區以重新檢查衝堂。':''),()=>change(r.next,'設定科任教師'),'套用配課');
+}
+function resetNewYearTeachers(){
+  if(!writable())return;
+  if(!years[state.settings.academicYear-1])return toast('請先建立前一學年度，再帶入新年度資料。',true);
+  const next=applyYearRolloverRules(state);
+  const homerooms=state.classes.filter((c,i)=>c.homeroomTeacherId!==next.classes[i].homeroomTeacherId).length;
+  const assignments=state.assignments.filter((a,i)=>a.teacherId!==next.assignments[i].teacherId).length;
+  confirmAction('套用 '+state.settings.academicYear+' 學年度留白規則','保留一、三、五年級原班導師及其授課設定；將清空 '+homerooms+' 班的偶數年級導師，以及 '+assignments+' 筆配課的授課教師。科目、節數與其他基本資料保留，超鐘點分類待重新設定。套用前會保存本年度復原紀錄，其他學年度不受影響。',()=>change(next,'套用新年度留白規則'),'套用留白規則');
 }
 function saveSystem(){
   const next=clone(state);
@@ -421,6 +429,7 @@ const actions = {
   'sync-curriculum':()=>applyCurriculum(false),
   'overwrite-curriculum':()=>applyCurriculum(true),
   'assign-teacher':applySubjectTeacher,
+  'reset-new-year-teachers':resetNewYearTeachers,
   'fill-homeroom':()=>{const r=fillHomeroom(state);confirmAction('其餘課程由導師授課','將補入 '+r.filled+' 筆配課。'+(r.missing?'另有 '+r.missing+' 筆尚未設定班級導師。':''),()=>change(r.next,'導師補齊配課'),'套用');},
   'teacher-hours':el=>editTeacherHours(el.dataset.id),
   'export-hours':exportTeacherHours,
