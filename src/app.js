@@ -83,7 +83,7 @@ function switchYear(year) {
 }
 function addYear() {
   if (!writable()) return;
-  modal('新增國小學年度', `${field('民國學年度', input('year', state.settings.academicYear + 1, 'type="number" min="100" max="200" required'))}<p class="hint">學年度日期自動設定為該年 8 月 1 日至次年 7 月 31 日。</p><label class="checkbox-label"><input type="checkbox" name="copy">複製目前教師、班級、科目與配課，課表保持空白</label>`, data => {
+  modal('新增國小學年度', `${field('民國學年度', input('year', state.settings.academicYear + 1, 'type="number" min="100" max="200" required'))}<p class="hint">學年度日期自動設定為該年 8 月 1 日至次年 7 月 31 日。</p><label class="checkbox-label"><input type="checkbox" name="copy">帶入目前學年度的基本資料與課程節數</label><div class="year-copy-rules"><strong>帶入新學年度的規則</strong><ul><li>一、三、五年級：保留原班導師及該導師的授課設定。</li><li>二、四、六年級：導師與授課教師留白。</li><li>全部科任配課的授課教師留白，科目與節數保留。</li><li>課表保持空白，超鐘點分類待重新設定。</li></ul><p>原學年度的資料與課表會完整保留。</p></div>`, data => {
     const year = Number(data.get('year'));
     if (years[year]) throw new Error('此學年度已存在，請從上方選單切換。');
     years[year] = { state: createYearState(year, state, data.get('copy') === 'on'), snapshots: [], versions: [] };

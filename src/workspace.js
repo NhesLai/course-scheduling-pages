@@ -8,6 +8,16 @@ export function createYearState(year, source = null, copyData = false) {
   if (source?.system) s.system = clone(source.system);
   if (copyData && source) for (const type of ['classes', 'teachers', 'subjects', 'rooms', 'assignments']) s[type] = clone(source[type]);
   if (copyData && source?.curriculum) s.curriculum = clone(source.curriculum);
+  if (copyData && source) {
+    // Keep teachers with their existing odd-grade classes; do not promote them.
+    for (const c of s.classes) if (![1, 3, 5].includes(c.grade)) c.homeroomTeacherId = '';
+    const homerooms = new Map(s.classes.map(c => [c.id, c.homeroomTeacherId]));
+    for (const a of s.assignments) {
+      if (!homerooms.get(a.classId) || a.teacherId !== homerooms.get(a.classId)) a.teacherId = '';
+    }
+    // Overtime allocations belong to the previous year's teaching assignments.
+    for (const t of s.teachers) { t.overtime = []; t.overtimeConfigured = false; }
+  }
   return validateState(s);
 }
 export function restoreWorkspace(record) {
