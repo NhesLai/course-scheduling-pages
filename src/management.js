@@ -10,7 +10,7 @@ export function teacherLoad(state, teacherId) {
   const base = teacher.baseHours ?? (homerooms.length || teacher.role === '導師' ? config.homeroomHours : config.subjectHours);
   const reductions = (teacher.reductions || []).reduce((n, r) => n + r.hours, 0);
   const required = Math.max(0, base - reductions), overtime = Math.max(0, teaching - required);
-  const entries = teacher.overtimeConfigured ? clone(teacher.overtime || []) : overtime ? [{ id: 'default', category: 'moe', reason: config.overtimeReasons.moe[0], hours: overtime }] : [];
+  const entries = teacher.overtimeConfigured ? clone(teacher.overtime || []) : [];
   const allocated = entries.reduce((n, x) => n + x.hours, 0);
   return { teacher, homerooms, assignments, teaching, base, reductions, required, overtime, entries, unallocated: overtime - allocated };
 }
