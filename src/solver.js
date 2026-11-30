@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import { entity, placedPeriods, preflight, totalPeriods, validateState } from './engine.js';
+import { entity, placedPeriods, preflight, totalPeriods, validateState, weekMatches, weekWeight, uid } from './engine.js';
 
 // Bounded, randomized constraint search. Never relax hard constraints to fill a grid.
 // Iterative backtracking avoids call-stack limits for larger school datasets.
@@ -11,10 +11,12 @@ export function solve(input, options = {}, onProgress = () => {}) {
   const fixed = state.lessons.filter(l => options.keepAll || l.locked);
   const issues = preflight({ ...state, lessons: fixed });
   const target = totalPeriods(state);
-  let best = fixed.map(l => ({ ...l }));
+  let best = state.lessons.map(l => ({ ...l }));
   let bestCount = placedPeriods({ ...state, lessons: best });
   let nodes = 0, attempts = 0, lastProgress = 0;
   const { days, periods, breakAfter } = state.settings;
+  const runId = uid();
+  const applicableWeeks = a => ['odd', 'even'].filter(w => weekMatches(a, w));
   const byId = new Map(state.assignments.map(a => [a.id, a]));
   const resources = ['classes', 'teachers', 'rooms'].flatMap(type => state[type].map(r => [`${type}:${r.id}`, r]));
   const unavailable = new Map(resources.map(([key, r]) => [key, new Set(r.unavailable)]));
@@ -22,6 +24,7 @@ export function solve(input, options = {}, onProgress = () => {}) {
   const domains = new Map();
   for (const a of state.assignments) {
     const candidates = [];
+    if (!a.teacherId) { domains.set(a.id, candidates); continue; }
     for (let day = 0; day < days; day++) for (let period = 0; period + a.block <= periods; period++) {
       if (breakAfter && period < breakAfter && period + a.block > breakAfter) continue;
       if (keys(a).some(k => Array.from({ length: a.block }, (_, i) => unavailable.get(k)?.has(`${day}:${period + i}`)).some(Boolean))) continue;
@@ -39,22 +42,24 @@ export function solve(input, options = {}, onProgress = () => {}) {
     let count = 0;
     function change(l, add) {
       const a = byId.get(l.assignmentId);
-      for (const k of keys(a)) for (let i = 0; i < a.block; i++) {
-        const cell = `${k}/${l.day}/${l.period + i}`;
+      for (const w of applicableWeeks(a)) for (const k of keys(a)) for (let i = 0; i < a.block; i++) {
+        const cell = `${k}/${w}/${l.day}/${l.period + i}`;
         if (add) occupied.add(cell); else occupied.delete(cell);
       }
-      const key = `${a.classId}/${a.subjectId}/${l.day}`;
-      daily.set(key, (daily.get(key) || 0) + (add ? a.block : -a.block));
+      for (const w of applicableWeeks(a)) {
+        const key = `${a.classId}/${a.subjectId}/${w}/${l.day}`;
+        daily.set(key, (daily.get(key) || 0) + (add ? a.block : -a.block));
+      }
       remaining.set(a.id, remaining.get(a.id) + (add ? -1 : 1));
-      count += add ? a.block : -a.block;
+      count += (add ? a.block : -a.block) * weekWeight(a);
     }
     for (const l of fixed) { current.push({ ...l }); change(l, true); }
     function choices(a) {
       const limit = entity(state, 'subjects', a.subjectId).maxPerDay;
       return domains.get(a.id).filter(c => {
-        if ((daily.get(`${a.classId}/${a.subjectId}/${c.day}`) || 0) + a.block > limit) return false;
-        return !keys(a).some(k => Array.from({ length: a.block }, (_, i) => occupied.has(`${k}/${c.day}/${c.period + i}`)).some(Boolean));
-      }).map(c => ({ ...c, score: (daily.get(`${a.classId}/${a.subjectId}/${c.day}`) || 0) * 3 + Math.random() * 4 })).sort((a, b) => a.score - b.score);
+        if (applicableWeeks(a).some(w => (daily.get(`${a.classId}/${a.subjectId}/${w}/${c.day}`) || 0) + a.block > limit)) return false;
+        return !applicableWeeks(a).some(w => keys(a).some(k => Array.from({ length: a.block }, (_, i) => occupied.has(`${k}/${w}/${c.day}/${c.period + i}`)).some(Boolean)));
+      }).map(c => ({ ...c, score: Math.max(...applicableWeeks(a).map(w => daily.get(`${a.classId}/${a.subjectId}/${w}/${c.day}`) || 0)) * 3 + Math.random() * 4 })).sort((a, b) => a.score - b.score);
     }
     function frame() {
       let pick = null, min = Infinity;
@@ -77,7 +82,7 @@ export function solve(input, options = {}, onProgress = () => {}) {
       if (f.placed) { change(f.placed, false); current.pop(); f.placed = null; }
       if (f.next >= f.choices.length) { stack.pop(); continue; }
       const c = f.choices[f.next++];
-      const l = { id: `auto_${attempts}_${nodes}`, assignmentId: f.assignmentId, day: c.day, period: c.period, locked: false };
+      const l = { id: `auto_${runId}_${nodes}`, assignmentId: f.assignmentId, day: c.day, period: c.period, locked: false };
       current.push(l); change(l, true); f.placed = l;
       nodes++; branchNodes++;
       if (count > bestCount) {
