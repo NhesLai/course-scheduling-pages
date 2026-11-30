@@ -1,6 +1,24 @@
 import { clone, entity, uid, weekWeight, defaultSystem } from './engine.js';
 
 export const overtimeCategories = { moe: '教育部超鐘點', project: '專案超鐘點' };
+export function updateAssignment(state, input, assignmentId = null) {
+  const hours = input.hours, block = input.block;
+  if (!Number.isFinite(hours) || hours <= 0 || hours > 35 || !Number.isInteger(hours * 2)) throw new Error('每週平均節數須為 0.5–35，並以 0.5 節為單位。');
+  if (hours % 1 && block !== 1) throw new Error('含 0.5 節的課程請使用單節安排。');
+  const old = assignmentId && entity(state, 'assignments', assignmentId);
+  if (assignmentId && !old) throw new Error('配課資料不存在。');
+  const base = { classId: input.classId, teacherId: input.teacherId, subjectId: input.subjectId, roomId: input.roomId || '', block };
+  const parts = [];
+  if (Math.floor(hours)) parts.push({ ...base, hours: Math.floor(hours), week: 'both' });
+  if (hours % 1) parts.push({ ...base, hours: 1, week: old && weekWeight(old) === 0.5 ? old.week : 'odd' });
+  parts.forEach((part, index) => { part.id = index === 0 && old ? old.id : uid(); });
+  const unchanged = old && parts.length === 1 && ['classId', 'teacherId', 'subjectId', 'roomId', 'block', 'hours', 'week'].every(key => old[key] === parts[0][key]);
+  const next = clone(state);
+  next.assignments = old ? next.assignments.flatMap(a => a.id === old.id ? parts : [a]) : [...next.assignments, ...parts];
+  const removed = old && !unchanged ? next.lessons.filter(l => l.assignmentId === old.id).length : 0;
+  if (old && !unchanged) next.lessons = next.lessons.filter(l => l.assignmentId !== old.id);
+  return { next, parts, removed };
+}
 export function teacherLoad(state, teacherId) {
   const teacher = entity(state, 'teachers', teacherId);
   const homerooms = state.classes.filter(c => c.homeroomTeacherId === teacherId);

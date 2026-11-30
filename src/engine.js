@@ -9,6 +9,42 @@ export const WEEK_TYPES = { both: '每週', odd: '單週', even: '雙週' };
 export const weekMatches = (assignment, week) => !assignment.week || assignment.week === 'both' || assignment.week === week;
 export const weeksOverlap = (a, b) => !a.week || !b.week || a.week === 'both' || b.week === 'both' || a.week === b.week;
 export const weekWeight = a => a.week && a.week !== 'both' ? 0.5 : 1;
+export function lessonAssignment(state, lesson) {
+  const assignment = entity(state, 'assignments', lesson.assignmentId);
+  return lesson.week ? { ...assignment, week: lesson.week } : assignment;
+}
+// Half-period requirements are flexible until placed. Use the free half of the
+// class slot, starting with odd weeks when both halves are empty.
+export function placementAssignment(state, assignment, day, period, lessonId = null) {
+  if (weekWeight(assignment) === 1) return assignment;
+  const previous = lessonId && entity(state, 'lessons', lessonId);
+  if (previous && previous.day === day && previous.period === period) return lessonAssignment(state, previous);
+  const occupied = new Set();
+  for (const lesson of state.lessons) {
+    if (lesson.id === lessonId || lesson.day !== day) continue;
+    const other = lessonAssignment(state, lesson);
+    if (other.classId !== assignment.classId || lesson.period >= period + assignment.block || lesson.period + other.block <= period) continue;
+    for (const week of ['odd', 'even']) if (weekMatches(other, week)) occupied.add(week);
+  }
+  return { ...assignment, week: occupied.has('odd') && !occupied.has('even') ? 'even' : 'odd' };
+}
+export function placeLesson(state, assignmentId, day, period, lessonId = null) {
+  const original = entity(state, 'assignments', assignmentId);
+  if (!original) throw new Error('配課資料不存在。');
+  const previous = lessonId && entity(state, 'lessons', lessonId);
+  if (lessonId && (!previous || previous.assignmentId !== assignmentId)) throw new Error('課表資料不存在或不符。');
+  if (previous?.locked) throw new Error('此課程已鎖定，請先解鎖。');
+  if (!previous && assignedPeriods(state, assignmentId) + original.block > original.hours) throw new Error('這門課已安排完畢。');
+  const assignment = placementAssignment(state, original, day, period, lessonId);
+  const errors = placementErrors(state, assignment, day, period, lessonId);
+  if (errors.length) throw new Error(errors.join('；'));
+  const next = clone(state);
+  const lesson = previous ? entity(next, 'lessons', lessonId) : { id: uid(), assignmentId, locked: false };
+  Object.assign(lesson, { day, period });
+  if (weekWeight(original) === 0.5) lesson.week = assignment.week;
+  if (!previous) next.lessons.push(lesson);
+  return next;
+}
 export function academicYearToday(date = new Date()) {
   const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Taipei', year: 'numeric', month: 'numeric' }).formatToParts(date);
   const year = Number(parts.find(p => p.type === 'year').value), month = Number(parts.find(p => p.type === 'month').value);
@@ -70,7 +106,7 @@ export function placementErrors(state, assignment, day, period, ignoreId = null,
   const daily = { odd: assignment.block, even: assignment.block };
   for (const lesson of lessons) {
     if (lesson.id === ignoreId || lesson.day !== day) continue;
-    const other = entity(state, 'assignments', lesson.assignmentId);
+    const other = lessonAssignment(state, lesson);
     if (!other || !weeksOverlap(assignment, other)) continue;
     if (other.classId === assignment.classId && other.subjectId === assignment.subjectId) for (const week of ['odd', 'even']) if (weekMatches(other, week)) daily[week] += other.block;
     if (lesson.period > end || lesson.period + other.block - 1 < period) continue;
@@ -89,7 +125,7 @@ export function audit(state) {
     if (n > a.hours) issues.push(`${lessonLabel(state, { assignmentId: a.id })}超過每週節數`);
   }
   for (const l of state.lessons) {
-    const a = entity(state, 'assignments', l.assignmentId);
+    const a = lessonAssignment(state, l);
     const errors = placementErrors(state, a, l.day, l.period, l.id);
     for (const error of errors) issues.push(`${lessonLabel(state, l)}（${WEEK[l.day]}第 ${l.period + 1} 節）：${error}`);
   }
@@ -126,7 +162,8 @@ export function validateState(input) {
       }
       if (key === 'lessons') {
         if (typeof row.locked !== 'boolean') fail('課程鎖定狀態不正確。');
-        return { id: rowId, assignmentId: id(row.assignmentId), day: int(row.day, 0, s.days - 1, '星期'), period: int(row.period, 0, s.periods - 1, '節次'), locked: row.locked };
+        if (row.week !== undefined && !['odd', 'even'].includes(row.week)) fail('課表單雙週設定不正確。');
+        return { id: rowId, assignmentId: id(row.assignmentId), day: int(row.day, 0, s.days - 1, '星期'), period: int(row.period, 0, s.periods - 1, '節次'), locked: row.locked, ...(row.week ? { week: row.week } : {}) };
       }
       const result = { id: rowId, name: text(row.name, '名稱') };
       if (key === 'subjects') {
@@ -172,7 +209,11 @@ export function validateState(input) {
     if (a.hours % a.block !== 0) fail('每週節數必須能被連堂節數整除。');
     if (a.block > entity(state, 'subjects', a.subjectId).maxPerDay) fail('連堂節數超過科目每日上限。');
   }
-  for (const l of state.lessons) if (!entity(state, 'assignments', l.assignmentId)) fail('課表引用了不存在的配課。');
+  for (const l of state.lessons) {
+    const a = entity(state, 'assignments', l.assignmentId);
+    if (!a) fail('課表引用了不存在的配課。');
+    if (l.week && weekWeight(a) === 1) fail('每週課程不可改為半節課程。');
+  }
   const curriculum = input.curriculum || inferCurriculum(state);
   if (!Array.isArray(curriculum) || curriculum.length > 600) fail('年級科目設定格式錯誤。');
   const curriculumKeys = new Set();
@@ -197,23 +238,37 @@ export function preflight(state) {
   const issues = [];
   for (const a of state.assignments) if (!a.teacherId) issues.push(`${lessonLabel(state, { assignmentId: a.id })}尚未指定授課教師。`);
   const { days, periods } = state.settings;
+  const peakHours = assignments => {
+    const ids = new Set(assignments.map(a => a.id));
+    let odd = 0, even = 0, weekly = 0, halves = 0;
+    for (const l of state.lessons.filter(l => ids.has(l.assignmentId))) {
+      const a = lessonAssignment(state, l);
+      if (weekMatches(a, 'odd')) odd += a.block;
+      if (weekMatches(a, 'even')) even += a.block;
+    }
+    for (const a of assignments) {
+      const remaining = a.hours - assignedPeriods(state, a.id);
+      if (weekWeight(a) === 1) weekly += remaining; else halves += remaining;
+    }
+    return Math.max(odd + weekly, even + weekly, Math.ceil((odd + even + 2 * weekly + halves) / 2));
+  };
   for (const [type, key, label] of [['classes', 'classId', '班級'], ['teachers', 'teacherId', '教師'], ['rooms', 'roomId', '場地']]) {
     for (const r of state[type]) {
-      const hours = Math.max(...['odd', 'even'].map(w => state.assignments.filter(a => a[key] === r.id && weekMatches(a, w)).reduce((n, a) => n + a.hours, 0)));
+      const hours = peakHours(state.assignments.filter(a => a[key] === r.id));
       const available = days * periods - r.unavailable.length;
       if (hours > available) issues.push(`${label}「${r.name}」需要 ${hours} 節，只有 ${available} 個可用節次。`);
     }
   }
   const subjectHours = new Map();
   for (const a of state.assignments) {
-    for (const w of ['odd', 'even']) if (weekMatches(a, w)) {
-      const key = `${a.classId}/${a.subjectId}/${w}`;
-      subjectHours.set(key, (subjectHours.get(key) || 0) + a.hours);
-    }
+    const key = `${a.classId}/${a.subjectId}`;
+    if (!subjectHours.has(key)) subjectHours.set(key, []);
+    subjectHours.get(key).push(a);
   }
-  for (const [key, hours] of subjectHours) {
+  for (const [key, assignments] of subjectHours) {
     const [c, s] = key.split('/');
     const subject = entity(state, 'subjects', s);
+    const hours = peakHours(assignments);
     if (hours > days * subject.maxPerDay) issues.push(`${entity(state, 'classes', c).name} ${subject.name}每週 ${hours} 節超過每日上限可容納的節數。`);
   }
   return [...audit(state), ...issues];

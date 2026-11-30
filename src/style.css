@@ -30,3 +30,21 @@ textarea{font:inherit;resize:vertical;min-height:100px;border:1px solid #dce2da;
   .year-copy-rules li + li { margin-top: 6px; }
   .year-copy-rules p { margin: 10px 0 0; color: #64755f; }
 }
+
+/* Both alternating lessons share one visible cell. */
+.course-size { font-size: 14px; font-weight: 600; color: #526c45; background: #eef4e7; padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
+.lesson-stack { display: grid; gap: 4px; }
+.class-board .half-lesson { height: auto; min-height: 86px; }
+.class-board .half-lesson .lesson-main { height: auto; min-height: 84px; padding: 6px 6px 22px; }
+.class-board .half-lesson .lesson-main > strong { flex-wrap: wrap; justify-content: flex-start; gap: 1px; }
+.half-lesson .week-badge { border: 0; padding: 0; margin: 0; color: inherit; font-size: 13px!important; font-weight: 600; }
+.half-lesson .lesson-tools { opacity: 1; }
+.half-empty { border: 1px dashed #c9d9bc; border-radius: 5px; background: #f6faef; color: #69845a; min-height: 42px; padding: 7px 4px; font-size: 13px; }
+.half-empty:hover { background: #e9f2de; }
+@media print {
+  .half-empty { display: none!important; }
+  .class-board .half-lesson { min-height: 44px; height: auto; }
+  .class-board .half-lesson .lesson-main { min-height: 42px; padding: 4px; }
+  .half-lesson .week-badge { font-size: 9px!important; }
+  .lesson-stack { gap: 2px; }
+}

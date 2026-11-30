@@ -1,9 +1,10 @@
-import { WEEK, COLORS, DOMAINS, WEEK_TYPES, uid, clone, emptyState, entity, assignedPeriods, totalPeriods, placedPeriods, placementErrors, audit, preflight, validateState, demoState, weekMatches, yearRange } from './engine.js';
+import { WEEK, COLORS, DOMAINS, WEEK_TYPES, uid, clone, emptyState, entity, assignedPeriods, totalPeriods, placedPeriods, placementErrors, audit, preflight, validateState, demoState, lessonAssignment, placementAssignment, placeLesson, weekWeight, yearRange } from './engine.js';
 import { openStorage, load, save } from './storage.js';
 import { createYearState, applyYearRolloverRules, restoreWorkspace, backupRecords } from './workspace.js';
-import { teacherLoad, teacherReport, overtimeCategories, syncCurriculum, assignSubjectTeacher, fillHomeroom } from './management.js';
+import { teacherLoad, teacherReport, overtimeCategories, updateAssignment, syncCurriculum, assignSubjectTeacher, fillHomeroom } from './management.js';
 import { curriculumView, allocationView, systemView, versionsView } from './admin-views.js';
 import { createXlsx } from './xlsx.js';
+import { courseCards, timetableView } from './timetable-view.js';
 
 const $ = s => document.querySelector(s);
 const escape = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -32,7 +33,7 @@ const tabs = { data:['data','基礎資料'], allocation:['data','配課管理'],
 const typeNames = { classes: '班級', teachers: '教師', subjects: '科目', rooms: '場地', assignments: '配課' };
 let state = validateState(emptyState()), history = [], redo = [], snapshots = [], page = 'manual', dataTab = 'assignments';
 let view = 'classes', viewId = '', selected = null, search = '', filterClass = '';
-let years = {}, weekView = 'odd', dataSearch = '';
+let years = {}, dataSearch = '';
 let suppressClickUntil = 0;
 let versions=[], curriculumGrade=1, allocationPhase=1, allocationGrade=1, allocationSubject='', allocationTeacher='', workbenchMode='single', editingGrade=1;
 let worker = null, result = null, progress = null, solveRevision = '', revision = '', storageStatus = '開啟中', lastSaved = '', stale = false, pending = 0;
@@ -128,36 +129,13 @@ function manualPage() {
   const current=entity(state,view,viewId);
   const scopes=workbenchMode==='grade'&&view==='classes'?classes:current?[current]:[];
   const classIds=scopes.map(c=>c.id);
-  const list=state.assignments.filter(a=>weekMatches(a,weekView)&&(!search||[name('subjects',a.subjectId),name('teachers',a.teacherId),name('classes',a.classId)].join(' ').includes(search))&&(view==='classes'?classIds.includes(a.classId):a[{teachers:'teacherId',rooms:'roomId'}[view]]===viewId)&&(workbenchMode!=='grade'||a.teacherId!==entity(state,'classes',a.classId).homeroomTeacherId));
+  const list=state.assignments.filter(a=>(!search||[name('subjects',a.subjectId),name('teachers',a.teacherId),name('classes',a.classId)].join(' ').includes(search))&&(view==='classes'?classIds.includes(a.classId):a[{teachers:'teacherId',rooms:'roomId'}[view]]===viewId)&&(workbenchMode!=='grade'||a.teacherId!==entity(state,'classes',a.classId).homeroomTeacherId));
   const selectedA=selected&&entity(state,'assignments',selected.assignmentId);
-  const cards=list.map(a=>{const s=entity(state,'subjects',a.subjectId),left=a.hours-assignedPeriods(state,a.id);return '<button type="button" class="course-card '+(selected?.assignmentId===a.id?'selected':'')+'" data-drag-assignment="'+a.id+'" data-action="select-course" data-id="'+a.id+'" '+(!left?'disabled':'')+' style="--course:'+s.color+'"><span class="course-top"><strong>'+escape(s.name)+'<small class="week-badge">'+WEEK_TYPES[a.week]+'</small></strong><span class="course-left">'+(left?'待排 '+left+' 節':'已排完')+'</span></span><span>'+escape(name('teachers',a.teacherId))+' · '+escape(name('classes',a.classId))+'</span><small>每週 '+(a.hours*(a.week==='both'?1:.5))+' 節'+(a.block>1?' · '+a.block+' 節連堂':'')+'</small></button>';}).join('');
-  return '<div class="studio-layout"><aside class="workflow-nav"><a href="#manual" class="active">排課工作台</a><a href="#versions">版本與發布</a></aside><div class="studio-area"><section class="panel studio-tools"><div class="table-toolbar"><div class="segmented">'+['classes','teachers','rooms'].map(t=>'<button data-action="view" data-type="'+t+'" class="'+(view===t?'active':'')+'">'+typeNames[t]+'視角</button>').join('')+'</div><div class="row">'+button(ico('undo'),'undo','small',(!history.length?'disabled':'')+' aria-label="復原"')+button(ico('redo'),'redo','small',(!redo.length?'disabled':'')+' aria-label="重做"')+button(ico('print'),'print','small','aria-label="列印課表"')+button('CSV 匯出','csv','small')+'</div></div><div class="mode-toolbar"><div class="segmented">'+button('單班編輯','edit-mode', 'small '+(workbenchMode==='single'?'active':''),'data-mode="single"')+button('學年編輯','edit-mode','small '+(workbenchMode==='grade'?'active':''),'data-mode="grade"')+'</div>'+(workbenchMode==='grade'?'<label>年級 <select id="editing-grade">'+[1,2,3,4,5,6].map(g=>'<option value="'+g+'" '+(editingGrade===g?'selected':'')+'>'+g+' 年級</option>').join('')+'</select></label>':'<label class="view-label">'+typeNames[view]+' <select id="view-id">'+options(view,viewId)+'</select></label>')+'<label>週別 <select id="week-view"><option value="odd" '+(weekView==='odd'?'selected':'')+'>單週課表</option><option value="even" '+(weekView==='even'?'selected':'')+'>雙週課表</option></select></label><span class="hint">'+(workbenchMode==='grade'?'每排兩班，顯示整個年級':'可直接編輯目前視角，無須切回班級')+'</span></div></section>'+(selectedA?'<div class="selection-bar">正在安排：'+escape(name('classes',selectedA.classId))+' '+escape(name('subjects',selectedA.subjectId))+button('取消選取','cancel-select','text-btn')+'</div>':'')+'<div class="studio-columns"><div class="'+(workbenchMode==='grade'?'grade-grid':'single-grid')+'">'+(scopes.length?scopes.map(c=>'<section class="panel class-board" data-board="'+c.id+'"><div class="panel-title"><h2>'+escape(c.name)+'</h2><span class="subtle">'+(weekView==='odd'?'單週':'雙週')+'</span></div>'+timetable(c)+'</section>').join(''):empty('尚無資料','請先建立對應班級、教師或場地。'))+'</div><aside class="panel course-tray right-tray"><div class="panel-title"><h2>'+(workbenchMode==='grade'?'本學年科任課程':'授課教師與科目')+'</h2></div><div class="tray-filters"><div class="search-box">'+ico('search')+'<input id="course-search" aria-label="搜尋授課教師與科目" placeholder="搜尋教師、科目、班級" value="'+escape(search)+'"></div></div><div class="tray-caption">從右側拖入課表，也可點選後再點空格</div><div class="course-list">'+(cards||'<p class="hint padded">此範圍沒有課程。</p>')+'</div><div class="tray-footer"><a href="#allocation">前往配課管理</a></div></aside></div></div></div>';
+  const cards=courseCards(state,list,selected);
+  return '<div class="studio-layout"><aside class="workflow-nav"><a href="#manual" class="active">排課工作台</a><a href="#versions">版本與發布</a></aside><div class="studio-area"><section class="panel studio-tools"><div class="table-toolbar"><div class="segmented">'+['classes','teachers','rooms'].map(t=>'<button data-action="view" data-type="'+t+'" class="'+(view===t?'active':'')+'">'+typeNames[t]+'視角</button>').join('')+'</div><div class="row">'+button(ico('undo'),'undo','small',(!history.length?'disabled':'')+' aria-label="復原"')+button(ico('redo'),'redo','small',(!redo.length?'disabled':'')+' aria-label="重做"')+button(ico('print'),'print','small','aria-label="列印課表"')+button('CSV 匯出','csv','small')+'</div></div><div class="mode-toolbar"><div class="segmented">'+button('單班編輯','edit-mode', 'small '+(workbenchMode==='single'?'active':''),'data-mode="single"')+button('學年編輯','edit-mode','small '+(workbenchMode==='grade'?'active':''),'data-mode="grade"')+'</div>'+(workbenchMode==='grade'?'<label>年級 <select id="editing-grade">'+[1,2,3,4,5,6].map(g=>'<option value="'+g+'" '+(editingGrade===g?'selected':'')+'>'+g+' 年級</option>').join('')+'</select></label>':'<label class="view-label">'+typeNames[view]+' <select id="view-id">'+options(view,viewId)+'</select></label>')+'<span class="hint">'+(workbenchMode==='grade'?'每排兩班，顯示整個年級':'可直接編輯目前視角，無須切回班級')+'</span></div></section>'+(selectedA?'<div class="selection-bar">正在安排：'+escape(name('classes',selectedA.classId))+' '+escape(name('subjects',selectedA.subjectId))+button('取消選取','cancel-select','text-btn')+'</div>':'')+'<div class="studio-columns"><div class="'+(workbenchMode==='grade'?'grade-grid':'single-grid')+'">'+(scopes.length?scopes.map(c=>'<section class="panel class-board" data-board="'+c.id+'"><div class="panel-title"><h2>'+escape(c.name)+'</h2><span class="subtle">'+'單雙週合併'+'</span></div>'+timetable(c)+'</section>').join(''):empty('尚無資料','請先建立對應班級、教師或場地。'))+'</div><aside class="panel course-tray right-tray"><div class="panel-title"><h2>'+(workbenchMode==='grade'?'本學年科任課程':'授課教師與科目')+'</h2></div><div class="tray-filters"><div class="search-box">'+ico('search')+'<input id="course-search" aria-label="搜尋授課教師與科目" placeholder="搜尋教師、科目、班級" value="'+escape(search)+'"></div></div><div class="tray-caption">0.5 節先放單週，同格第二堂放雙週；也可點選後點格子</div><div class="course-list">'+(cards||'<p class="hint padded">此範圍沒有課程。</p>')+'</div><div class="tray-footer"><a href="#allocation">前往配課管理</a></div></aside></div></div></div>';
 }
 function timetable(current) {
-  const selectedA = selected && entity(state, 'assignments', selected.assignmentId);
-  const scoped = state.lessons.filter(l => weekMatches(entity(state, 'assignments', l.assignmentId), weekView) && entity(state, 'assignments', l.assignmentId)[{ classes: 'classId', teachers: 'teacherId', rooms: 'roomId' }[view]] === current.id);
-  let html = `<div class="table-scroll"><table class="timetable" aria-label="${escape(current.name)}課表"><caption class="print-only">${escape(state.settings.school)} ${escape(current.name)} · ${escape(state.settings.semester)} · ${weekView==='odd'?'單週':'雙週'}</caption><thead><tr><th class="period-col">節次</th>${WEEK.slice(0, state.settings.days).map((day, i) => `<th>${day}<small>0${i + 1}</small></th>`).join('')}</tr></thead><tbody>`;
-  for (let p = 0; p < state.settings.periods; p++) {
-    if (p && p === state.settings.breakAfter) html += `<tr class="break-row"><th></th><td colspan="${state.settings.days}">午 休 ／ 課 程 分 隔</td></tr>`;
-    html += `<tr><th class="period-label"><strong>${String(p + 1).padStart(2, '0')}</strong><span>第 ${p + 1} 節</span></th>`;
-    for (let d = 0; d < state.settings.days; d++) {
-      const l = scoped.find(l => l.day === d && l.period <= p && l.period + entity(state, 'assignments', l.assignmentId).block > p);
-      const blocked = current.unavailable?.includes(`${d}:${p}`);
-      let errors = [], contextError = false;
-      if (selectedA) {
-        contextError = selectedA[{ classes: 'classId', teachers: 'teacherId', rooms: 'roomId' }[view]] !== current.id;
-        errors = contextError ? ['請切換到此課程所屬的' + typeNames[view] + '課表'] : placementErrors(state, selectedA, d, p, selected.lessonId);
-      }
-      html += `<td class="slot ${blocked ? 'blocked' : ''} ${selectedA ? errors.length ? 'invalid-slot' : 'valid-slot' : ''}" data-day="${d}" data-period="${p}" data-view-id="${current.id}" title="${escape(errors.join('；'))}">`;
-      if (l) {
-        const a = entity(state, 'assignments', l.assignmentId), subject = entity(state, 'subjects', a.subjectId);
-        html += `<div class="lesson ${l.locked ? 'fixed' : ''} ${selected?.lessonId === l.id ? 'selected' : ''}" draggable="${!l.locked}" data-drag-lesson="${l.id}" style="--course:${subject.color}"><button class="lesson-main" data-action="select-lesson" data-id="${l.id}" aria-label="${escape(subject.name)} ${escape(name('classes', a.classId))} ${WEEK[d]}第${p + 1}節${l.locked ? ' 已鎖定' : ''}"><strong>${escape(subject.name)}${a.week && a.week !== 'both' ? `<small class="week-badge">${WEEK_TYPES[a.week]}</small>` : ''}${a.block > 1 ? `<small>連 ${p - l.period + 1}/${a.block}</small>` : ''}</strong><span>${escape(view === 'classes' ? name('teachers', a.teacherId) : name('classes', a.classId))}</span>${a.roomId ? `<small>${escape(name('rooms', a.roomId))}</small>` : ''}</button><div class="lesson-tools"><button data-action="lock" data-id="${l.id}" class="micro-btn ${l.locked ? 'locked' : ''}" aria-label="${l.locked ? '解鎖' : '鎖定'}${escape(subject.name)}" title="${l.locked ? '解鎖' : '鎖定'}">${ico(l.locked ? 'lock' : 'unlock')}</button>${!l.locked ? `<button data-action="unplace" data-id="${l.id}" class="micro-btn" title="移回待排區" aria-label="移回待排區">${ico('x')}</button>` : ''}</div></div>`;
-      } else html += `<button class="empty-slot" data-action="place" data-day="${d}" data-period="${p}" aria-label="${WEEK[d]}第 ${p + 1} 節${blocked ? ' 不可排課' : ' 空堂'}">${blocked ? '<span>不可排課</span>' : '<span class="slot-plus">＋</span>'}</button>`;
-      html += '</td>';
-    }
-    html += '</tr>';
-  }
-  return html + '</tbody></table></div>';
+  return timetableView(state,current,{view,selected,icons:{lock:ico('lock'),unlock:ico('unlock'),x:ico('x')}});
 }
 function autoPage() {
   const issues = preflight(state), locked = state.lessons.filter(l => l.locked).length;
@@ -176,10 +154,10 @@ function dataTable() {
   if(dataTab==='teachers')return teachersTable();
   const list = state[dataTab].filter(r => !dataSearch || (dataTab === 'assignments' ? [name('classes',r.classId),name('teachers',r.teacherId),name('subjects',r.subjectId)] : [r.name, r.domain || '', r.role || '']).join(' ').includes(dataSearch));
   if (!list.length) return empty('沒有符合的' + typeNames[dataTab], '可新增資料，或調整搜尋文字。', button(ico('plus') + '新增' + typeNames[dataTab], 'add-entity', 'primary', 'data-type="'+dataTab+'"'));
-  const headings = dataTab === 'assignments' ? ['班級', '科目 / 教師', '適用週別', '已排 / 需求節數', '安排方式', '操作'] : dataTab === 'subjects' ? ['科目名稱','108 課綱領域／課程類別','每日上限','操作'] : dataTab === 'classes' ? ['班級','年級 / 導師','不可排時段','操作'] : ['名稱', ...(dataTab==='teachers'?['身分']:[]), '不可排時段','操作'];
+  const headings = dataTab === 'assignments' ? ['班級', '科目 / 教師', '授課頻率', '已排 / 平均每週需求', '安排方式', '操作'] : dataTab === 'subjects' ? ['科目名稱','108 課綱領域／課程類別','每日上限','操作'] : dataTab === 'classes' ? ['班級','年級 / 導師','不可排時段','操作'] : ['名稱', ...(dataTab==='teachers'?['身分']:[]), '不可排時段','操作'];
   const rows = list.map(r => {
     let values;
-    if (dataTab === 'assignments') values = ['<strong>'+escape(name('classes',r.classId))+'</strong>', '<strong>'+escape(name('subjects',r.subjectId))+'</strong><small>'+escape(name('teachers',r.teacherId))+'</small>', WEEK_TYPES[r.week || 'both'], assignedPeriods(state,r.id)+' / '+r.hours+' 節', (r.block===1?'單節':r.block+' 節連堂')+(r.roomId?'<small>'+escape(name('rooms',r.roomId))+'</small>':'')];
+    if (dataTab === 'assignments') values = ['<strong>'+escape(name('classes',r.classId))+'</strong>', '<strong>'+escape(name('subjects',r.subjectId))+'</strong><small>'+escape(name('teachers',r.teacherId))+'</small>', weekWeight(r)===0.5?'0.5 節／次（單雙週）':'每週', assignedPeriods(state,r.id)*weekWeight(r)+' / '+r.hours*weekWeight(r)+' 節', (r.block===1?'單節':r.block+' 節連堂')+(r.roomId?'<small>'+escape(name('rooms',r.roomId))+'</small>':'')];
     else {
       values = ['<strong>'+(dataTab==='subjects'?'<i class="color-dot" style="background:'+r.color+'"></i>':'')+escape(r.name)+'</strong>'];
       if (dataTab==='subjects') values.push(escape(r.domain),'同班同科最多 '+r.maxPerDay+' 節');
@@ -195,7 +173,7 @@ function dataTable() {
   return '<div class="data-scroll"><table class="data-table"><thead><tr>'+headings.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.join('')+'</tbody></table></div>';
 }
 function backupPage() {
-  return `<div class="backup-grid"><section class="panel backup-card"><div class="section-icon">${ico('backup')}</div><h2>下載學年度備份</h2><p class="prose">包含所有學年度的學期設定、基礎資料、配課、單雙週課表。請將 JSON 檔保存在電腦或自己的雲端硬碟。</p><div class="backup-meta"><span>最近本機儲存</span><strong>${lastSaved ? formatTime(lastSaved) : '尚未儲存'}</strong></div><div class="row">${button('下載所有學年度', 'export', 'primary')}${button('僅下載目前學年度', 'export-year')}</div></section><section class="panel backup-card"><div class="section-icon pale">${ico('data')}</div><h2>從備份還原</h2><p class="prose">換電腦或恢復舊課表時，選擇本網站匯出的 JSON 檔。會先檢查格式與衝堂，再由你確認匯入對應學年度。不同學年度會分開保留。</p><p class="hint">目前不支援原版系統的 PostgreSQL 備份檔。</p><input id="import-file" type="file" accept=".json,application/json" hidden>${button('選擇備份檔案', 'import')}</section></div><section class="panel snapshot-panel"><div class="panel-title"><div><h2>本機復原紀錄</h2><p>自動保留最近 12 次修改前的資料，與目前課表存在同一個瀏覽器。</p></div><span class="pill">${snapshots.length} 筆紀錄</span></div>${snapshots.length ? `<div class="snapshot-list">${snapshots.map(s => `<div><span class="snapshot-icon">${ico('calendar')}</span><div><strong>${escape(s.label)}前</strong><p>${formatTime(s.at)} · ${s.state.classes.length} 班 · 已排 ${placedPeriods(s.state)} 節</p></div>${button('還原此版本', 'restore-snapshot', 'small', `data-id="${s.id}"`)}</div>`).join('')}</div>` : '<p class="hint padded">開始修改資料後，就會在這裡看到復原紀錄。</p>'}</section><div class="info-strip">${ico('shield')}清除瀏覽器資料會一併刪除課表與復原紀錄。下載的備份檔才是獨立副本。${button('申請保留本機資料', 'persistent', 'small')}</div>`;
+  return `<div class="backup-grid"><section class="panel backup-card"><div class="section-icon">${ico('backup')}</div><h2>下載學年度備份</h2><p class="prose">包含所有學年度的學期設定、基礎資料、配課、合併課表與單雙週安排。請將 JSON 檔保存在電腦或自己的雲端硬碟。</p><div class="backup-meta"><span>最近本機儲存</span><strong>${lastSaved ? formatTime(lastSaved) : '尚未儲存'}</strong></div><div class="row">${button('下載所有學年度', 'export', 'primary')}${button('僅下載目前學年度', 'export-year')}</div></section><section class="panel backup-card"><div class="section-icon pale">${ico('data')}</div><h2>從備份還原</h2><p class="prose">換電腦或恢復舊課表時，選擇本網站匯出的 JSON 檔。會先檢查格式與衝堂，再由你確認匯入對應學年度。不同學年度會分開保留。</p><p class="hint">目前不支援原版系統的 PostgreSQL 備份檔。</p><input id="import-file" type="file" accept=".json,application/json" hidden>${button('選擇備份檔案', 'import')}</section></div><section class="panel snapshot-panel"><div class="panel-title"><div><h2>本機復原紀錄</h2><p>自動保留最近 12 次修改前的資料，與目前課表存在同一個瀏覽器。</p></div><span class="pill">${snapshots.length} 筆紀錄</span></div>${snapshots.length ? `<div class="snapshot-list">${snapshots.map(s => `<div><span class="snapshot-icon">${ico('calendar')}</span><div><strong>${escape(s.label)}前</strong><p>${formatTime(s.at)} · ${s.state.classes.length} 班 · 已排 ${placedPeriods(s.state)} 節</p></div>${button('還原此版本', 'restore-snapshot', 'small', `data-id="${s.id}"`)}</div>`).join('')}</div>` : '<p class="hint padded">開始修改資料後，就會在這裡看到復原紀錄。</p>'}</section><div class="info-strip">${ico('shield')}清除瀏覽器資料會一併刪除課表與復原紀錄。下載的備份檔才是獨立副本。${button('申請保留本機資料', 'persistent', 'small')}</div>`;
 }
 const formatTime = value => new Intl.DateTimeFormat('zh-TW', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Taipei' }).format(new Date(value));
 
@@ -205,7 +183,7 @@ function editEntity(type, id) {
   let body;
   if (type === 'assignments') {
     if (!state.classes.length || !state.teachers.length || !state.subjects.length) return toast('請先新增班級、教師與科目。',true);
-    body = '<div class="form-grid">'+[['classes','classId','班級'],['subjects','subjectId','科目'],['teachers','teacherId','授課教師'],['rooms','roomId','場地']].map(([t,k,label])=>field(label,'<select name="'+k+'">'+(t==='teachers'?'<option value="">待指定教師</option>':'')+options(t,old?.[k],t==='rooms')+'</select>')).join('')+field('適用週別','<select name="week">'+Object.entries(WEEK_TYPES).map(([k,v])=>'<option value="'+k+'" '+((old?.week||'both')===k?'selected':'')+'>'+v+'</option>').join('')+'</select>')+field('適用週每週節數',input('hours',old?.hours||1,'type="number" min="1" max="35" required'))+field('每次安排長度','<select name="block">'+[1,2,3].map(n=>'<option value="'+n+'" '+(old?.block===n?'selected':'')+'>'+n+' 節</option>').join('')+'</select>')+'</div><p class="hint">單週與雙週課程可共用相同時段；每週課程需同時滿足兩週的限制。</p>';
+    body = '<div class="form-grid">'+[['classes','classId','班級'],['subjects','subjectId','科目'],['teachers','teacherId','授課教師'],['rooms','roomId','場地']].map(([t,k,label])=>field(label,'<select name="'+k+'">'+(t==='teachers'?'<option value="">待指定教師</option>':'')+options(t,old?.[k],t==='rooms')+'</select>')).join('')+field('每週平均節數',input('hours',old?old.hours*weekWeight(old):1,'type="number" min="0.5" max="35" step="0.5" required'))+field('每次安排長度','<select name="block">'+[1,2,3].map(n=>'<option value="'+n+'" '+(old?.block===n?'selected':'')+'>'+n+' 節</option>').join('')+'</select>')+'</div><p class="hint">1.5 節會拆成每週 1 節與單雙週 0.5 節。半節課在同一格先放單週、再放雙週；變更既有配課時，受影響的課程會回到待排區。</p>';
   } else {
     body = field(typeNames[type]+'名稱',input('name',old?.name||'','maxlength="100" required autocomplete="off"'));
     if (type==='subjects') body += field('108 課綱領域／課程類別','<select name="domain">'+DOMAINS.map(d=>'<option '+(old?.domain===d?'selected':'')+'>'+d+'</option>').join('')+'</select>')+'<div class="form-grid">'+field('課程顏色',input('color',old?.color||COLORS[state.subjects.length%COLORS.length],'type="color"'))+field('同班同科每日上限',input('maxPerDay',old?.maxPerDay||2,'type="number" min="1" max="7" required'))+'</div>';
@@ -213,7 +191,13 @@ function editEntity(type, id) {
     if (type==='teachers') body += field('身分',input('role',old?.role||'任課','maxlength="20"'))+field('導師授課班級','<select name="homeroomClass"><option value="">不擔任導師</option>'+state.classes.map(c=>'<option value="'+c.id+'" '+(c.homeroomTeacherId===old?.id?'selected':'')+'>'+escape(c.name)+'</option>').join('')+'</select>');
   }
   modal((old?'編輯':'新增')+typeNames[type],body,data=>{
-    const row = type==='assignments' ? { id:old?.id||uid(),classId:data.get('classId'),subjectId:data.get('subjectId'),teacherId:data.get('teacherId'),roomId:data.get('roomId'),hours:Number(data.get('hours')),block:Number(data.get('block')),week:data.get('week') } : {id:old?.id||uid(),name:data.get('name'),...(type==='subjects'?{color:data.get('color'),maxPerDay:Number(data.get('maxPerDay')),domain:data.get('domain')}:{unavailable:old?.unavailable||[]}),...(type==='classes'?{grade:Number(data.get('grade')),homeroomTeacherId:data.get('homeroomTeacherId')}:{}),...(type==='teachers'?{role:data.get('role')}: {})};
+    if(type==='assignments'){
+      const result=updateAssignment(state,{classId:data.get('classId'),subjectId:data.get('subjectId'),teacherId:data.get('teacherId'),roomId:data.get('roomId'),hours:Number(data.get('hours')),block:Number(data.get('block'))},old?.id);
+      const saved=change(result.next,(old?'編輯':'新增')+'配課');
+      if(saved&&result.removed)toast('配課已更新，'+result.removed+' 堂課已移回待排區。');
+      return saved;
+    }
+    const row = {id:old?.id||uid(),name:data.get('name'),...(type==='subjects'?{color:data.get('color'),maxPerDay:Number(data.get('maxPerDay')),domain:data.get('domain')}:{unavailable:old?.unavailable||[]}),...(type==='classes'?{grade:Number(data.get('grade')),homeroomTeacherId:data.get('homeroomTeacherId')}:{}),...(type==='teachers'?{role:data.get('role')}: {})};
     const next=clone(state);
     if(type==='teachers'&&old)Object.assign(row,{baseHours:old.baseHours,reductions:old.reductions,overtime:old.overtime,overtimeConfigured:old.overtimeConfigured});
     if(old) next[type]=next[type].map(x=>x.id===id?row:x);else next[type].push(row);
@@ -244,13 +228,12 @@ function selectCourse(assignmentId, lessonId = null) {
   if (lessonId && entity(state, 'lessons', lessonId).locked) return toast('請先點鎖頭解鎖，才能移動這堂課。');
   if (!writable()) return;
   selected = { assignmentId, lessonId };
-  if (a.week && a.week !== 'both') weekView = a.week;
   if (view !== 'classes' && a[{ teachers: 'teacherId', rooms: 'roomId' }[view]] !== viewId) { view = 'classes'; viewId = a.classId; }
   if (view === 'classes') {viewId = a.classId;if(workbenchMode==='grade')editingGrade=entity(state,'classes',a.classId).grade;}
   render();
 }
 function place(day, period, payload = selected, targetId=viewId) {
-  if (!payload) return toast('先從左側選取一門待排課程，或點選已排課程。');
+  if (!payload) return toast('先從右側選取一門待排課程，或點選已排課程。');
   if (!writable()) return;
   const a = entity(state, 'assignments', payload.assignmentId);
   if (!a) return;
@@ -259,12 +242,11 @@ function place(day, period, payload = selected, targetId=viewId) {
   const key = { classes: 'classId', teachers: 'teacherId', rooms: 'roomId' }[view];
   if (a[key] !== targetId) return toast('請切換到此課程所屬的' + typeNames[view] + '課表。', true);
   if (!old && assignedPeriods(state, a.id) + a.block > a.hours) return toast('這門課已安排完畢。', true);
-  const errors = placementErrors(state, a, day, period, payload.lessonId);
-  if (errors.length) return toast('無法放入：' + errors.join('；'), true);
-  const next = clone(state);
-  if (old) Object.assign(entity(next, 'lessons', old.id), { day, period });
-  else next.lessons.push({ id: uid(), assignmentId: a.id, day, period, locked: false });
-  if (change(next, old ? '移動課程' : '安排課程')) toast(`${name('subjects', a.subjectId)}已安排在${WEEK[day]}第 ${period + 1} 節`);
+  try {
+    const next = placeLesson(state,a.id,day,period,payload.lessonId);
+    const chosen = placementAssignment(state,a,day,period,payload.lessonId);
+    if (change(next, old ? '移動課程' : '安排課程')) toast(`${name('subjects', a.subjectId)}${weekWeight(a)===0.5?'（'+WEEK_TYPES[chosen.week]+'）':''}已安排在${WEEK[day]}第 ${period + 1} 節`);
+  } catch(error) { toast('無法放入：'+error.message,true); }
 }
 function bindDrag() {
   document.querySelectorAll('[data-drag-assignment], [data-drag-lesson]').forEach(el=>{
@@ -308,7 +290,7 @@ function exportBackup(currentOnly=false) {
 }
 function exportCsv() {
   const rows = [['班級', '科目', '教師', '星期', '起始節次', '連堂節數', '場地', '已鎖定', '適用週別']];
-  state.lessons.slice().sort((a, b) => a.day - b.day || a.period - b.period).forEach(l => { const a = entity(state, 'assignments', l.assignmentId); rows.push([name('classes', a.classId), name('subjects', a.subjectId), name('teachers', a.teacherId), WEEK[l.day], l.period + 1, a.block, a.roomId ? name('rooms', a.roomId) : '', l.locked ? '是' : '否', WEEK_TYPES[a.week || 'both']]); });
+  state.lessons.slice().sort((a, b) => a.day - b.day || a.period - b.period).forEach(l => { const a = entity(state, 'assignments', l.assignmentId); rows.push([name('classes', a.classId), name('subjects', a.subjectId), name('teachers', a.teacherId), WEEK[l.day], l.period + 1, a.block, a.roomId ? name('rooms', a.roomId) : '', l.locked ? '是' : '否', WEEK_TYPES[lessonAssignment(state,l).week || 'both']]); });
   const safe = value => { let v = String(value); if (/^[\s]*[=+\-@\t\r]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
   download('\ufeff' + rows.map(r => r.map(safe).join(',')).join('\r\n'), `全校課表_${fileDate()}.csv`, 'text/csv;charset=utf-8');
 }
@@ -340,7 +322,7 @@ function teachersTable(){
   return '<div class="panel-actions">'+button('下載全部教師超鐘點 Excel','export-hours','primary')+'<span class="hint">平均授課節數依配課計算；單雙週各計 0.5。</span></div><div class="data-scroll"><table class="data-table"><thead><tr><th>教師</th><th>身分 / 導師班級</th><th>授課 / 基本</th><th>減課</th><th>超鐘點</th><th>任教科目與節數</th><th>操作</th></tr></thead><tbody>'+list.map(t=>{const x=teacherLoad(state,t.id),subjects=new Map();for(const a of x.assignments)subjects.set(a.subjectId,(subjects.get(a.subjectId)||0)+a.hours*(a.week==='both'?1:.5));return '<tr><td><strong>'+escape(t.name)+'</strong></td><td>'+escape(x.homerooms.length?'導師':t.role)+'<small>'+escape(x.homerooms.map(c=>c.name).join('、'))+'</small></td><td>'+x.teaching+' / '+x.required+' 節</td><td>'+x.reductions+' 節</td><td><strong>'+x.overtime+' 節</strong>'+(x.unallocated?'<small class="danger-text">分類差額 '+x.unallocated+'</small>':'')+'</td><td class="subject-summary">'+[...subjects].map(([id,n])=>escape(name('subjects',id))+' '+n).join('；')+'</td><td><div class="row">'+button('編輯教師','edit-entity','text-btn small','data-type="teachers" data-id="'+t.id+'"')+button('鐘點與減課','teacher-hours','text-btn small','data-id="'+t.id+'"')+'</div></td></tr>';}).join('')+'</tbody></table></div>';
 }
 function saveCurriculum(){
-  const next=clone(state),rows=[...document.querySelectorAll('[data-curriculum-hours]')].map(el=>({grade:curriculumGrade,subjectId:el.dataset.curriculumHours,hours:Number(el.value),halfWeek:document.querySelector('[data-curriculum-week="'+el.dataset.curriculumHours+'"]').value}));
+  const next=clone(state),rows=[...document.querySelectorAll('[data-curriculum-hours]')].map(el=>({grade:curriculumGrade,subjectId:el.dataset.curriculumHours,hours:Number(el.value),halfWeek:state.curriculum.find(r=>r.grade===curriculumGrade&&r.subjectId===el.dataset.curriculumHours)?.halfWeek||'odd'}));
   next.curriculum=[...next.curriculum.filter(r=>r.grade!==curriculumGrade),...rows];
   if(change(next,'修改年級科目節數'))toast('已儲存 '+curriculumGrade+' 年級設定。原有課表保持不變，可到配課第一階段套用需求。');
 }
@@ -502,7 +484,6 @@ document.addEventListener('change', e => {
   if(e.target.closest('#allocation-classes'))updateAllocationSelection();
   if(e.target.id==='editing-grade'){editingGrade=Number(e.target.value);selected=null;render();}
   if(e.target.id==='academic-year')switchYear(e.target.value);
-  if(e.target.id==='week-view'){weekView=e.target.value;selected=null;render();}
   if (e.target.id === 'view-id') { viewId = e.target.value; selected = null; render(); }
   if (e.target.id === 'filter-class') { filterClass = e.target.value; render(); }
   if (e.target.id === 'import-file') importFile(e.target.files[0]);
