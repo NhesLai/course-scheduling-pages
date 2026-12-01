@@ -2,7 +2,7 @@
 export default {
   channel: 'personal',
   storage: 'local',
-  version: '0.5.0',
+  version: '0.5.1',
   sourceSha: 'local',
   feedbackRepository: 'NhesLai/course-scheduling-playground',
   productionUrl: '',
