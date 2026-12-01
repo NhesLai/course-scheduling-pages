@@ -1,0 +1,36 @@
+name: 問題回報
+description: 回報公開試用版發現的錯誤
+title: "[問題] "
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: 試用版本
+      description: 請貼上頁面最下方的版本號與版本代碼。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 如何重現
+      description: 請用示範資料說明操作順序，讓我們能重現問題。
+      placeholder: "1. 開啟排課工作台\n2. 拖曳音樂 0.5 節到…\n3. 出現…"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 預期結果與實際結果
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: 裝置與瀏覽器
+      placeholder: Windows／Chrome，或 iPhone／Safari
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: 補充畫面
+      description: 可貼上以示範資料操作的截圖。

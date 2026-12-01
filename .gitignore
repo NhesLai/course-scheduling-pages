@@ -4,3 +4,9 @@ node_modules/
 .qa/
 outputs/
 *.log
+.wrangler/
+.dev.vars
+.env
+.env.*
+!.env.example
+.cloudflare.local.json

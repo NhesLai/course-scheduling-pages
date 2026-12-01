@@ -1,8 +1,10 @@
 # 排課工作室 · 國小 108 課綱版
 
-單人使用、完全靜態的繁體中文排課網站。免後端、免帳號、免第三方資料庫，運算與資料都留在瀏覽器。由 begin0808/Course_Scheduling_System 的排課工作流程改寫，詳見 [開源來源](./NOTICE.md)。
+單人使用的繁體中文國小排課網站，提供手動拖曳、衝堂檢查、一鍵自動排課與多學年度備份。由 begin0808/Course_Scheduling_System 的排課工作流程改寫，詳見 [開源來源](./NOTICE.md)。排課運算在瀏覽器執行；正式雲端版將資料存入 Cloudflare D1。
 
-正式網站：[開啟排課工作室](https://nheslai.github.io/course-scheduling-pages/)。
+現有個人版：[GitHub Pages](https://nheslai.github.io/course-scheduling-pages/)（資料保存在原瀏覽器）。公開測試：[試用網站](https://nheslai.github.io/course-scheduling-playground/) · [測試與回報儲存庫](https://github.com/NhesLai/course-scheduling-playground) · [問題／建議](https://github.com/NhesLai/course-scheduling-playground/issues/new/choose)。公開試用只帶入虛構示範資料。
+
+Cloudflare 正式版使用 Workers + D1，API 僅允許經 Cloudflare Access 驗證的管理者。更新先提交 GitHub，再發布公開測試版；確認後，才手動將**同一個來源版本**部署到 Cloudflare。設定與發布步驟見 [部署說明](./docs/DEPLOYMENT.md)。
 
 ## 三階段配課、鐘點與工作台
 
@@ -12,7 +14,7 @@
 - 系統管理分開設定「教育部超鐘點」與「專案超鐘點」的預設事由。初始未填分類的超鐘點會列在「待分配節數」，教師鐘點設定可手動分配兩類節數與事由，也可明確勾選將本次全部超鐘點列入教育部預設事由；合計須與實際超鐘點一致。
 - 「基礎資料 → 教師 → 下載全部教師超鐘點 Excel」會輸出真正的 `.xlsx`，包含全部教師、導師班級、各科節數、減課、兩類超鐘點與事由。所有計算使用單雙週平均節數。
 - 排課工作台保留班級／教師／場地視角，均可選課與移動課程。單班編輯的課程托盤位於右側；學年編輯依年級、每排兩班顯示全部班級，右側只列該年級各班的科任課程。更換已排課程的授課教師時，受影響課程會退回待排，重新進行衝堂檢查。
-- 左側流程的「版本與發布」是排課最後一步。可以儲存獨立課表版本、還原工作課表、下載版本，全部排完且無衝堂才可設為已發布。發布狀態與實際課表仍只存在瀏覽器；不會上傳到公開 GitHub。
+- 左側流程的「版本與發布」是排課最後一步。可以儲存獨立課表版本、還原工作課表、下載版本，全部排完且無衝堂才可設為已發布。雲端版會同步版本至 D1；個人版與公開試用版保存在瀏覽器。
 - 完整備份格式為 workspaceVersion 2，包含學年度與版本，仍可讀取先前的單一學年度 version 1 備份。
 
 ## 學年度與國小課程
@@ -46,37 +48,35 @@
 
 自動排課不是原專案的 OR-Tools，也不保證在時限內排滿複雜的全校資料。找到部分結果時會列出未排課程；不會為排滿而允許衝堂。「未排完」不等於「已證明無解」。可增加時間、調整限制或繼續手動排課。現有完整有效課表會直接保留，不為重新排列而改動。本版不支援跨班合班、協同教學及不同節次表。
 
-## 本機資料與備份
+## 資料與備份
 
-- IndexedDB 自動儲存。清除網站資料、無痕視窗結束、更換瀏覽器、網址或電腦，資料不會自動跟隨。
+- 個人版與公開試用版使用各自的 IndexedDB 自動儲存；清除網站資料或更換瀏覽器、網址、電腦，資料不會自動跟隨。
+- Cloudflare 正式版先儲存本機，再同步 D1，顯示同步狀態。登入同一管理者帳號可從另一台電腦讀取。離線修改保留於本機，恢復連線後重試；遇到版本衝突會暫停同步，先備份再重新載入。
 - 自動保留最近 12 次編輯前快照；目前工作階段可復原／重做最近 30 次修改。
 - JSON 匯入先驗證格式、關聯與課表衝突，確認後才取代；會保留取代前的本機快照。
 - 多分頁收到其他分頁的修改通知後會暫停編輯，請備份後重新載入；仍建議只開一個編輯分頁。
-- 儲存失敗會顯示警告，請立即下載備份。獨立下載的 JSON 才能防止本機資料一起遺失。
+- 儲存失敗會顯示警告，請下載 JSON 備份。雲端儲存仍建議保留獨立備份；可用「檢視備份文字／貼上備份文字」搬移所有學年度。
 - 公開的網站與儲存庫只包含程式碼、說明與虛構示範資料，不包含你輸入的正式課表。
 - 不支援原專案 PostgreSQL 備份或直接匯入 Excel；完整備份為 workspaceVersion 2 JSON，單一學年度資料仍可讀取 version 1 JSON。
 
 ## 本機執行與驗證
 
-安裝 Node.js 20 以上版本，無須安裝 npm 套件：
+安裝 Node.js 22 以上版本：
 
 ```sh
+npm ci
 npm run dev
 npm test
 npm run build
 ```
 
-預覽網址 http://127.0.0.1:4173 。GitHub Pages 發布使用根目錄即可。所有資源使用相對路徑，支援 `https://使用者.github.io/儲存庫名稱/` 子路徑。
+預覽網址 http://127.0.0.1:4173 。建置輸出在 `dist/`；`npm run build:public` 建立公開試用版，`npm run build:cloud` 建立 D1 正式版。所有資源使用相對路徑，支援 GitHub Pages 子路徑。
 
 ## GitHub Pages 發布
 
-將此資料夾的網站程式與文件上傳到你自己的公開 GitHub 儲存庫（不要上傳 `.reference/`、`.qa/` 或任何個人備份檔）。
+主儲存庫的 `.github/workflows/pages.yml` 會測試並發布個人版。公開測試儲存庫的 `public-trial.yml` 以手動指定的來源 SHA 建置虛構示範版，並保留 GitHub Issues 回報入口。
 
-最簡單的方式：Settings → Pages → Build and deployment → Deploy from a branch → 選 `main`、`/(root)` → Save。
-
-若整個開發專案連同 `.github/workflows/pages.yml` 一併上傳，也可以在 Pages 的 Source 選「GitHub Actions」，由測試與靜態建置後自動部署。
-
-純靜態版本同樣可部署到 Netlify 或 Cloudflare Pages，不需要 Functions、Workers、D1、API 金鑰或付費後端。
+Cloudflare 不隨 GitHub push 自動發布。`npm run deploy:cloud -- <完整來源 SHA>` 會先檢查公開試用的 `release.json` 是否對應同一版本，通過測試後才套用 D1 migration 並部署。請勿上傳 `.cloudflare.local.json`、`.dev.vars`、`.qa/` 或正式課表備份。詳見 [部署說明](./docs/DEPLOYMENT.md)。
 
 ## 授權
 
