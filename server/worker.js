@@ -1,4 +1,5 @@
 import { verifyOwner } from './auth.js';
+import { verifySession, handleLogin } from './password-auth.js';
 import { validateDocument, validateManifest } from './manifest.js';
 
 const HASH = /^[a-f0-9]{64}$/;
@@ -20,14 +21,16 @@ async function limitedBody(request, limit) {
   for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.length; }
   return body;
 }
-export function createWorker({ authenticate = verifyOwner } = {}) {
+const authenticateOwner = (request, env) => env.AUTH_MODE === 'access' ? verifyOwner(request, env) : verifySession(request, env);
+export function createWorker({ authenticate = authenticateOwner } = {}) {
   return {
     async fetch(request, env) {
       const url = new URL(request.url);
+      if (['/login', '/logout'].includes(url.pathname)) return handleLogin(request, env, limitedBody);
       if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
       try {
         const owner = await authenticate(request, env);
-        if (url.pathname === '/api/session' && request.method === 'GET') return response({ email: owner.email, storage: 'd1' });
+        if (url.pathname === '/api/session' && request.method === 'GET') return response({ email: owner.email, storage: 'd1', auth:env.AUTH_MODE === 'access' ? 'access' : 'password' });
         if (!env.DB) return failure('正式資料庫尚未連接。', 503);
         if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(request.method)) {
           if (request.headers.get('Origin') !== url.origin || request.headers.get('X-Scheduling-Client') !== '1') return failure('儲存來源不符，請從正式網站操作。', 403);

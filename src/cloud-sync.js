@@ -53,7 +53,7 @@ export class CloudSync {
     this.revision = localRecord?.cloudRevision || 0;
     try {
       const session = await this.request('/api/session');
-      this.authenticated = true; this.email = session.email;
+      this.authenticated = true; this.email = session.email; this.authMethod = session.auth || 'password';
       const remote = await this.request('/api/workspace');
       this.uploaded = manifestHashes(remote.manifest);
       this.canEdit = true;
@@ -85,7 +85,7 @@ export class CloudSync {
       this.canEdit = Boolean(localRecord && ![401, 403, 503].includes(error.status));
       if (localRecord?.cloudPending) this.queued = localRecord;
       this.onStatus([401, 403].includes(error.status) ? '請重新登入正式版' : error.status === 503 ? error.message : '離線：資料保留在本機');
-      return localRecord || null;
+      return [401, 403].includes(error.status) ? null : localRecord || null;
     }
   }
   enqueue(record) {
@@ -99,7 +99,7 @@ export class CloudSync {
     if (this.paused) return;
     try {
       const session = await this.request('/api/session');
-      this.authenticated = true; this.email = session.email; this.canEdit = true;
+      this.authenticated = true; this.email = session.email; this.authMethod = session.auth || 'password'; this.canEdit = true;
       const remote = await this.request('/api/workspace');
       if (remote.revision !== this.revision) { this.pause(); this.onStatus('另一個裝置已更新，請先備份'); this.onConflict(); return; }
       return this.flush();

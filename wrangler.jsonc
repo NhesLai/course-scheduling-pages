@@ -8,9 +8,10 @@
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/login", "/logout"]
   },
   "vars": {
+    "AUTH_MODE": "password",
     "OWNER_EMAIL": "16t02@nhes.tp.edu.tw",
     "ACCESS_TEAM_DOMAIN": "",
     "ACCESS_AUD": ""
