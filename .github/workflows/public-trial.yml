@@ -1,0 +1,46 @@
+name: Publish public trial
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: 原始儲存庫待測試的完整提交 SHA；留白使用 main
+        required: false
+        type: string
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: public-trial-pages
+  cancel-in-progress: true
+jobs:
+  build:
+    if: github.repository == 'NhesLai/course-scheduling-playground'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: NhesLai/course-scheduling-pages
+          ref: ${{ inputs.source_sha || 'main' }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: npm test
+      - name: Build public trial from tested source
+        run: |
+          SOURCE_COMMIT=$(git rev-parse HEAD) npm run build:public
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+  deploy:
+    if: github.repository == 'NhesLai/course-scheduling-playground'
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

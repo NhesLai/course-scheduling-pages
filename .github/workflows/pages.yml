@@ -12,12 +12,14 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
+    if: github.repository == 'NhesLai/course-scheduling-pages'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - run: npm ci
       - run: npm test
       - run: npm run build
       - uses: actions/configure-pages@v5
@@ -27,6 +29,7 @@ jobs:
   # Separate jobs allow the uploaded artifact to become visible before deploy.
   # See https://github.com/actions/deploy-pages/issues/451.
   deploy:
+    if: github.repository == 'NhesLai/course-scheduling-pages'
     needs: build
     runs-on: ubuntu-latest
     environment:
