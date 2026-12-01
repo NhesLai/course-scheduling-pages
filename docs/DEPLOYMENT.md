@@ -20,15 +20,15 @@
 
 - 原 GitHub Pages：保留既有個人本機資料。
 - 公開 GitHub 試用站：虛構示範學校，獨立 IndexedDB 與分頁通知頻道，不讀取正式 D1。
-- Cloudflare 正式站：Worker Static Assets、D1、Cloudflare Access。Access 的允許名單只包含擁有者；Worker 另驗證 JWT 簽章、issuer、audience、到期時間與擁有者電子郵件。
+- Cloudflare 正式站：Worker Static Assets、D1、單一管理者登入。專用登入金鑰由安全亂數產生，Worker 只保存 PBKDF2 加鹽雜湊；登入後使用有效 8 小時的簽章 Cookie（HttpOnly、Secure、SameSite=Strict），並限制每個來源 15 分鐘最多 10 次登入嘗試。
+- 不需要啟用須綁卡及同意超額計費的 Zero Trust。若管理者已有 Access，可明確改用 `authMode: access`；程式仍保留 JWT 簽章、issuer、audience、到期時間與擁有者電子郵件驗證。
 - 正式資料從「備份與還原」匯入；不可將學校備份放入公開儲存庫。
 
 ## 首次 Cloudflare 設定
 
 1. 使用官方 Wrangler 登入自己的 Cloudflare 帳號，維持 Workers Free 方案。
 2. 建立 `nhes-course-scheduling-production` D1 資料庫。
-3. 為正式 Worker 的網址設定 Cloudflare Access，允許擁有者電子郵件登入。啟用電子郵件驗證碼或既有身分提供者。
-4. 在工作區建立被 Git 忽略的 `.cloudflare.local.json`：
+3. 在工作區建立被 Git 忽略的 `.cloudflare.local.json`：
 
    ```json
    {
@@ -36,12 +36,15 @@
      "databaseId": "D1 database UUID",
      "databaseName": "nhes-course-scheduling-production",
      "ownerEmail": "自己的允許登入信箱",
-     "teamDomain": "https://自己的團隊.cloudflareaccess.com",
-     "audience": "Access application AUD"
+     "authMode": "password"
    }
    ```
 
-此檔只放環境識別資料，OAuth 憑證由 Wrangler 管理，不寫入程式碼或 GitHub。
+4. 完成 GitHub 試用確認後執行 `npm run deploy:cloud -- <SHA>`。首次部署尚未設定金鑰時，API 拒絕所有資料讀寫。
+5. 執行 `npm run cloud:auth`，安全產生金鑰、將雜湊與工作階段簽章密鑰寫入 Wrangler secrets。私人登入金鑰只輸出至被忽略的 `outputs/Cloudflare正式版登入金鑰.txt`，不顯示於終端或公開日誌。重跑會沿用同一環境的初始金鑰，不會默默輪替。
+6. 在正式站按「管理者登入」，使用設定的信箱及專用金鑰。登入後再匯入正式課表備份，等待「已儲存到雲端」。
+
+環境設定、私密金鑰及 OAuth 憑證均不寫入 GitHub。管理者應將私人登入金鑰保存在自己的密碼管理器；若需輪替，更新 `ADMIN_PASSWORD_HASH` 及 `SESSION_SECRET` 兩個 Worker secrets，既有工作階段會失效。
 
 ## 同步與復原
 
