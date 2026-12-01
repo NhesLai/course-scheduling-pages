@@ -4,7 +4,7 @@
 
 現有個人版：[GitHub Pages](https://nheslai.github.io/course-scheduling-pages/)（資料保存在原瀏覽器）。公開測試：[試用網站](https://nheslai.github.io/course-scheduling-playground/) · [測試與回報儲存庫](https://github.com/NhesLai/course-scheduling-playground) · [問題／建議](https://github.com/NhesLai/course-scheduling-playground/issues/new/choose)。公開試用只帶入虛構示範資料。
 
-Cloudflare 正式版使用 Workers + D1，API 僅允許經 Cloudflare Access 驗證的管理者。更新先提交 GitHub，再發布公開測試版；確認後，才手動將**同一個來源版本**部署到 Cloudflare。設定與發布步驟見 [部署說明](./docs/DEPLOYMENT.md)。
+Cloudflare 正式版使用 Workers + D1，API 僅允許登入的單一管理者，使用加鹽雜湊與安全 Cookie 驗證。更新先提交 GitHub，再發布公開測試版；確認後，才手動將**同一個來源版本**部署到 Cloudflare。設定與發布步驟見 [部署說明](./docs/DEPLOYMENT.md)。
 
 ## 三階段配課、鐘點與工作台
 

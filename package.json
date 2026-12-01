@@ -1,6 +1,6 @@
 {
   "name": "course-scheduling-pages",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,7 +12,8 @@
     "cloud:dev": "wrangler dev --local",
     "cloud:migrate:local": "wrangler d1 migrations apply nhes-course-scheduling-production --local",
     "release:check": "node scripts/check-release.mjs",
-    "deploy:cloud": "node scripts/deploy-cloud.mjs"
+    "deploy:cloud": "node scripts/deploy-cloud.mjs",
+    "cloud:auth": "node scripts/setup-cloud-auth.mjs"
   },
   "engines": {
     "node": ">=22"
