@@ -1,5 +1,7 @@
 import { WEEK, COLORS, DOMAINS, WEEK_TYPES, uid, clone, emptyState, entity, assignedPeriods, totalPeriods, placedPeriods, placementErrors, audit, preflight, validateState, demoState, lessonAssignment, placementAssignment, placeLesson, weekWeight, yearRange } from './engine.js';
-import { openStorage, load, save } from './storage.js';
+import { openStorage, load, save, readCloudDocument, cacheCloudDocument, pruneCloudDocuments } from './storage.js';
+import runtime from './runtime-config.js';
+import { CloudSync } from './cloud-sync.js';
 import { createYearState, applyYearRolloverRules, restoreWorkspace, backupRecords } from './workspace.js';
 import { teacherLoad, teacherReport, overtimeCategories, updateAssignment, syncCurriculum, assignSubjectTeacher, fillHomeroom } from './management.js';
 import { curriculumView, allocationView, systemView, versionsView } from './admin-views.js';
@@ -37,10 +39,32 @@ let years = {}, dataSearch = '';
 let suppressClickUntil = 0;
 let versions=[], curriculumGrade=1, allocationPhase=1, allocationGrade=1, allocationSubject='', allocationTeacher='', workbenchMode='single', editingGrade=1;
 let worker = null, result = null, progress = null, solveRevision = '', revision = '', storageStatus = '開啟中', lastSaved = '', stale = false, pending = 0;
-let saveQueue = Promise.resolve();
-const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('course-scheduling-pages') : null;
-channel?.addEventListener('message', e => { if (e.data !== revision) { stale = true; render(); } });
-window.addEventListener('beforeunload', e => { if (pending || storageStatus === '儲存失敗') { e.preventDefault(); e.returnValue = ''; } });
+let saveQueue = Promise.resolve(), lastRecord = null, cloudStatus = '正在連接雲端…';
+const cloudMode = runtime.storage === 'd1';
+const cloud = cloudMode ? new CloudSync({
+  getCached: readCloudDocument, putCached: cacheCloudDocument, pruneCached: pruneCloudDocuments,
+  onStatus: message => { cloudStatus = message; updateStorage(); },
+  onConflict: () => { stale = true; cloud?.pause(); render(); },
+  onSynced: async ({ revision: cloudRevision, savedAt, localRevision }) => {
+    saveQueue = saveQueue.then(async () => {
+      if (!lastRecord || stale) return;
+      const current = lastRecord;
+      const updated = { ...current, cloudRevision, cloudPending: current.revision !== localRevision };
+      try {
+        await save(updated);
+        if (lastRecord.revision === current.revision) lastRecord = updated;
+        lastSaved = savedAt;
+      } catch {
+        storageStatus='儲存失敗';updateStorage();toast('雲端已儲存，但本機快取失敗，請下載備份。',true);
+      }
+    });
+    await saveQueue;
+  },
+}) : null;
+const storageLabel = () => storageStatus === '儲存失敗' ? '本機儲存失敗，請下載備份' : cloudMode ? cloudStatus : storageStatus;
+const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(runtime.channel==='public'?'course-scheduling-public-trial':cloudMode?'course-scheduling-cloud':'course-scheduling-pages') : null;
+channel?.addEventListener('message', e => { if (e.data !== revision) { stale = true; cloud?.pause(); render(); } });
+window.addEventListener('beforeunload', e => { if (pending || cloud?.pending || storageStatus === '儲存失敗') { e.preventDefault(); e.returnValue = ''; } });
 let toastTimer;
 function toast(message, error = false) {
   $('#toast').textContent = message;
@@ -48,7 +72,8 @@ function toast(message, error = false) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('#toast').className = ''; }, error ? 8000 : 4000);
 }
 function writable() {
-  if (stale) { toast('另一個分頁已更新資料，請先重新載入這個分頁。', true); return false; }
+  if (cloudMode && !cloud.canEdit) { toast('請先登入並連接正式資料庫，再修改資料。', true); return false; }
+  if (stale) { toast('另一個分頁或裝置已更新資料，請先備份，再重新載入。', true); return false; }
   if (worker) { toast('自動排課正在計算，請先停止計算再修改資料。', true); return false; }
   return true;
 }
@@ -56,16 +81,18 @@ function persist() {
   revision = uid();
   years[state.settings.academicYear] = { state: clone(state), snapshots: clone(snapshots), versions: clone(versions) };
   const record = clone({ state, snapshots, years, activeYear: state.settings.academicYear, revision, savedAt: new Date().toISOString() });
+  if (cloudMode) Object.assign(record,{cloudRevision:cloud.revision,cloudPending:true});
+  lastRecord=record;
   storageStatus = '儲存中'; pending++; updateStorage();
   saveQueue = saveQueue.then(async () => {
-    try { await save(record); lastSaved = record.savedAt; storageStatus = '已儲存於此瀏覽器'; channel?.postMessage(record.revision); }
+    try { await save(record); lastSaved = record.savedAt; storageStatus = '已儲存於此瀏覽器'; channel?.postMessage(record.revision); if(cloudMode&&!stale)cloud.enqueue(record); }
     catch (e) { storageStatus = '儲存失敗'; toast(`瀏覽器儲存失敗，請立即下載備份。${e.message}`, true); }
     finally { pending--; if (pending && storageStatus !== '儲存失敗') storageStatus = '儲存中'; updateStorage(); }
   });
 }
 function updateStorage() {
   const node = $('#storage-state');
-  if (node) { node.textContent = storageStatus; node.className = storageStatus === '儲存失敗' ? 'save-error' : ''; }
+  if (node) { node.textContent = storageLabel(); node.className = storageStatus === '儲存失敗' ? 'save-error' : ''; }
 }
 function change(next, label = '編輯資料') {
   if (!writable()) return false;
@@ -112,13 +139,15 @@ function render() {
   if (!state[view].some(x => x.id === viewId)) viewId = state[view][0]?.id || '';
   const total = totalPeriods(state), placed = placedPeriods(state), percent = total ? Math.round(placed / total * 100) : 0;
   $('#app').innerHTML = `<aside class="sidebar"><a class="brand" href="#manual"><span class="brand-mark">${ico('grid')}</span><span>排課工作室<small>國小版 · 108 課綱</small></span></a><div class="workspace-tag"><span class="status-dot"></span>我的排課空間</div><p class="nav-caption">工作台</p><nav aria-label="主選單">${Object.entries(tabs).filter(([key])=>key!=='versions').map(([key, [icon, label]]) => `<a href="#${key}" class="nav-item ${page === key ? 'active' : ''}" ${page === key ? 'aria-current="page"' : ''}>${ico(icon)}<span>${label}</span>${page === key ? '<span class="nav-dot"></span>' : ''}</a>`).join('')}</nav><div class="sidebar-bottom"><div class="local-note">${ico('shield')}<strong>你的課表，留在你的電腦</strong><p>資料僅儲存於此瀏覽器，建議定期下載備份。</p></div><a href="./README.md" target="_blank" rel="noopener">使用說明 ↗</a><span class="edition">v0.3 · GitHub Pages</span></div></aside>
-  <div class="workspace"><header class="topbar"><div class="year-controls"><label class="sr-only" for="academic-year">學年度</label><select id="academic-year">${Object.keys(years).sort((a,b)=>b-a).map(y=>`<option value="${y}" ${Number(y)===state.settings.academicYear?'selected':''}>${y} 學年度</option>`).join('')}</select><button class="icon-btn" data-action="add-year" aria-label="新增學年度" title="新增學年度">${ico('plus')}</button><span class="year-range">${yearRange(state.settings.academicYear)}</span></div><div class="save-indicator"><span class="status-dot"></span><span id="storage-state">${storageStatus}</span></div></header>
-  ${stale ? '<div class="banner danger">另一個分頁已更新課表。為避免覆蓋，請先下載目前資料備份，再重新載入。<button class="btn" data-action="export">下載目前備份</button><button class="btn" data-action="reload">重新載入</button></div>' : ''}
+  <div class="workspace"><header class="topbar"><div class="year-controls"><label class="sr-only" for="academic-year">學年度</label><select id="academic-year">${Object.keys(years).sort((a,b)=>b-a).map(y=>`<option value="${y}" ${Number(y)===state.settings.academicYear?'selected':''}>${y} 學年度</option>`).join('')}</select><button class="icon-btn" data-action="add-year" aria-label="新增學年度" title="新增學年度">${ico('plus')}</button><span class="year-range">${yearRange(state.settings.academicYear)}</span></div><div class="save-indicator"><span class="status-dot"></span><span id="storage-state">${escape(storageLabel())}</span></div></header>
+  ${runtime.channel==='public'?'<div class="channel-banner"><strong>公開試用版</strong><span>使用虛構示範資料，修改只保存在你的瀏覽器。</span><a class="btn small" href="https://github.com/'+runtime.feedbackRepository+'/issues/new/choose" target="_blank" rel="noopener">回報問題或建議</a></div>':''}
+  ${cloudMode?'<div class="cloud-banner"><strong>正式版 · Cloudflare D1</strong><span>'+escape(cloud.email||'請先登入你的帳號')+'</span>'+button('同步雲端','sync-cloud','small')+'<a href="/" class="btn small">重新登入／載入</a></div>':''}
+  ${stale ? '<div class="banner danger">另一個分頁或裝置已更新課表。請先下載目前資料備份，再重新載入最新版本。<button class="btn" data-action="export">下載目前備份</button><button class="btn" data-action="reload">重新載入</button></div>' : ''}
   ${storageStatus === '儲存失敗' ? '<div class="banner danger">目前修改未成功存入瀏覽器，關閉前請下載備份。<button class="btn" data-action="export">下載備份</button></div>' : ''}
   <main><div class="page-heading"><div><p class="eyebrow">${escape(state.settings.semester)}</p><h1>${tabs[page][1]}<span class="heading-note">${page === 'manual' ? '把每一堂課，放在適合的位置。' : page === 'auto' ? '先交給引擎，再由你決定。' : page === 'data' ? '各年級科目、教師與班級。' : page==='allocation'?'三個步驟，完成全校配課。':page==='system'?'基本鐘點與預設事由。':page==='versions'?'保存版本，完成課表發布。':'保留每一次用心安排。'}</span></h1></div><div class="heading-actions">${page === 'manual' ? button(ico('spark') + '前往自動排課', 'go-auto', 'primary') : button(ico('backup') + '下載備份', 'export')}</div></div>
   <div class="stats"><div class="stat"><span>全校排課進度（平均每週）</span><strong>${placed}<small> / ${total} 節</small></strong><div class="progress-track"><i style="width:${percent}%"></i></div></div><div class="stat"><span>待安排節數</span><strong>${total - placed}<small> 節</small></strong><p>${state.assignments.filter(a => assignedPeriods(state, a.id) < a.hours).length} 筆配課尚未完成</p></div><div class="stat"><span>班級 / 教師</span><strong>${state.classes.length}<small> 班 ／ </small>${state.teachers.length}<small> 位</small></strong><p>${escape(state.settings.school)}</p></div><div class="stat health"><span>課表檢查</span><strong>${ico('check')} 無衝堂</strong><p>班級、教師、場地即時檢查</p></div></div>
   ${page === 'manual' ? manualPage() : page === 'auto' ? autoPage() : page === 'data' ? dataPage() : page==='allocation'?allocationPage():page==='system'?systemView(state):page==='versions'?versionsView(state,versions):backupPage()}</main>
-  <footer>排課工作室 <span>·</span> 單人排課，專注就好。<a href="./NOTICE.md" target="_blank" rel="noopener">開源授權與來源</a></footer></div>`;
+  <footer>排課工作室 <span>·</span> 單人排課，專注就好。<span class="release-info">v${escape(runtime.version)} · ${escape(runtime.sourceSha.slice(0,7))}</span><a href="https://github.com/${runtime.feedbackRepository}/issues/new/choose" target="_blank" rel="noopener">問題回報</a><a href="./NOTICE.md" target="_blank" rel="noopener">開源授權與來源</a></footer></div>`;
   if (page === 'manual') bindDrag();
 }
 function empty(title, text, buttons = '') { return `<div class="empty"><span class="empty-icon">${ico('calendar')}</span><h3>${title}</h3><p>${text}</p><div class="empty-actions">${buttons}</div></div>`; }
@@ -173,7 +202,7 @@ function dataTable() {
   return '<div class="data-scroll"><table class="data-table"><thead><tr>'+headings.map(x=>'<th>'+x+'</th>').join('')+'</tr></thead><tbody>'+rows.join('')+'</tbody></table></div>';
 }
 function backupPage() {
-  return `<div class="backup-grid"><section class="panel backup-card"><div class="section-icon">${ico('backup')}</div><h2>下載學年度備份</h2><p class="prose">包含所有學年度的學期設定、基礎資料、配課、合併課表與單雙週安排。請將 JSON 檔保存在電腦或自己的雲端硬碟。</p><div class="backup-meta"><span>最近本機儲存</span><strong>${lastSaved ? formatTime(lastSaved) : '尚未儲存'}</strong></div><div class="row">${button('下載所有學年度', 'export', 'primary')}${button('僅下載目前學年度', 'export-year')}</div></section><section class="panel backup-card"><div class="section-icon pale">${ico('data')}</div><h2>從備份還原</h2><p class="prose">換電腦或恢復舊課表時，選擇本網站匯出的 JSON 檔。會先檢查格式與衝堂，再由你確認匯入對應學年度。不同學年度會分開保留。</p><p class="hint">目前不支援原版系統的 PostgreSQL 備份檔。</p><input id="import-file" type="file" accept=".json,application/json" hidden>${button('選擇備份檔案', 'import')}</section></div><section class="panel snapshot-panel"><div class="panel-title"><div><h2>本機復原紀錄</h2><p>自動保留最近 12 次修改前的資料，與目前課表存在同一個瀏覽器。</p></div><span class="pill">${snapshots.length} 筆紀錄</span></div>${snapshots.length ? `<div class="snapshot-list">${snapshots.map(s => `<div><span class="snapshot-icon">${ico('calendar')}</span><div><strong>${escape(s.label)}前</strong><p>${formatTime(s.at)} · ${s.state.classes.length} 班 · 已排 ${placedPeriods(s.state)} 節</p></div>${button('還原此版本', 'restore-snapshot', 'small', `data-id="${s.id}"`)}</div>`).join('')}</div>` : '<p class="hint padded">開始修改資料後，就會在這裡看到復原紀錄。</p>'}</section><div class="info-strip">${ico('shield')}清除瀏覽器資料會一併刪除課表與復原紀錄。下載的備份檔才是獨立副本。${button('申請保留本機資料', 'persistent', 'small')}</div>`;
+  return `<div class="backup-grid"><section class="panel backup-card"><div class="section-icon">${ico('backup')}</div><h2>下載學年度備份</h2><p class="prose">包含所有學年度的學期設定、基礎資料、配課、合併課表與單雙週安排。請將 JSON 檔保存在電腦或自己的雲端硬碟。</p><div class="backup-meta"><span>最近本機儲存</span><strong>${lastSaved ? formatTime(lastSaved) : '尚未儲存'}</strong></div><div class="row">${button('下載所有學年度', 'export', 'primary')}${button('僅下載目前學年度', 'export-year')}${button('檢視備份文字', 'backup-text')}</div></section><section class="panel backup-card"><div class="section-icon pale">${ico('data')}</div><h2>從備份還原</h2><p class="prose">換電腦或恢復舊課表時，選擇本網站匯出的 JSON 檔。會先檢查格式與衝堂，再由你確認匯入對應學年度。不同學年度會分開保留。</p><p class="hint">目前不支援原版系統的 PostgreSQL 備份檔。</p><input id="import-file" type="file" accept=".json,application/json" hidden>${button('選擇備份檔案', 'import')}${button('貼上備份文字', 'paste-backup')}</section></div><section class="panel snapshot-panel"><div class="panel-title"><div><h2>復原紀錄</h2><p>${cloudMode ? '自動保留最近 12 次修改前的資料，並隨課表同步至雲端。' : '自動保留最近 12 次修改前的資料，與目前課表存在同一個瀏覽器。'}</p></div><span class="pill">${snapshots.length} 筆紀錄</span></div>${snapshots.length ? `<div class="snapshot-list">${snapshots.map(s => `<div><span class="snapshot-icon">${ico('calendar')}</span><div><strong>${escape(s.label)}前</strong><p>${formatTime(s.at)} · ${s.state.classes.length} 班 · 已排 ${placedPeriods(s.state)} 節</p></div>${button('還原此版本', 'restore-snapshot', 'small', `data-id="${s.id}"`)}</div>`).join('')}</div>` : '<p class="hint padded">開始修改資料後，就會在這裡看到復原紀錄。</p>'}</section><div class="info-strip">${ico('shield')}${cloudMode ? '雲端同步成功後可在其他裝置登入讀取；尚未同步的修改仍只在此瀏覽器。請定期下載獨立備份。' : '清除瀏覽器資料會一併刪除課表與復原紀錄。下載的備份檔才是獨立副本。'}${button('申請保留本機資料', 'persistent', 'small')}</div>`;
 }
 const formatTime = value => new Intl.DateTimeFormat('zh-TW', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Taipei' }).format(new Date(value));
 
@@ -281,12 +310,24 @@ function download(content, filename, type) {
   setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 const fileDate = () => new Date().toISOString().slice(0, 10);
-function exportBackup(currentOnly=false) {
+function backupPayload(currentOnly=false) {
   years[state.settings.academicYear]={state:clone(state),snapshots:clone(snapshots),versions:clone(versions)};
   const selectedYears=currentOnly?[years[state.settings.academicYear]]:Object.values(years);
-  const content={application:'course-scheduling-pages',workspaceVersion:2,activeYear:state.settings.academicYear,years:selectedYears.map(y=>({state:y.state,versions:y.versions||[]})),exportedAt:new Date().toISOString()};
-  download(JSON.stringify(content,null,2),'排課備份_'+(currentOnly?state.settings.academicYear+'學年度_':'所有學年度_')+fileDate()+'.json','application/json');
+  return {application:'course-scheduling-pages',workspaceVersion:2,activeYear:state.settings.academicYear,years:selectedYears.map(y=>({state:y.state,versions:y.versions||[]})),exportedAt:new Date().toISOString()};
+}
+function exportBackup(currentOnly=false) {
+  download(JSON.stringify(backupPayload(currentOnly),null,2),'排課備份_'+(currentOnly?state.settings.academicYear+'學年度_':'所有學年度_')+fileDate()+'.json','application/json');
   toast('已送出備份下載，請確認檔案已存入你的電腦。');
+}
+function showBackupText(){
+  modal('所有學年度備份文字','<p class="prose">可複製這份 JSON，到正式版的「貼上備份文字」匯入所有學年度與保存版本。</p>'+field('所有學年度備份 JSON','<textarea class="backup-json" readonly>'+escape(JSON.stringify(backupPayload(false)))+'</textarea>'),()=>true,'關閉');
+}
+function pasteBackupText(){
+  if(!writable())return;
+  modal('貼上學年度備份','<p class="prose">驗證通過後匯入對應學年度。相同學年度會被取代，並保留取代前的復原紀錄。</p>'+field('備份 JSON','<textarea class="backup-json" name="backupJson" required></textarea>'),data=>{
+    const records=backupRecords(JSON.parse(data.get('backupJson')));
+    return importStates(records.map(x=>x.state),records);
+  },'驗證並匯入');
 }
 function exportCsv() {
   const rows = [['班級', '科目', '教師', '星期', '起始節次', '連堂節數', '場地', '已鎖定', '適用週別']];
@@ -423,6 +464,9 @@ const actions = {
   'publish-version':el=>{const v=versions.find(x=>x.id===el.dataset.id);if(!v||!writable())return;if(placedPeriods(v.state)!==totalPeriods(v.state)||audit(v.state).length)return toast('尚有未排課程或衝突，請先完成排課。',true);confirmAction('發布此課表版本','將「'+escape(v.name)+'」設為這個學年度的已發布版本。資料保存在目前瀏覽器。',()=>{versions.forEach(x=>x.status=x.id===v.id?'published':'draft');persist();render();},'發布');},
   'add-year': addYear,
   'export-year': ()=>exportBackup(true),
+  'backup-text':showBackupText,
+  'paste-backup':pasteBackupText,
+  'sync-cloud':async()=>{if(cloud)await cloud.reconnect();},
   'import-report': ()=>modal('課表匯入說明','<p class="prose">'+escape(state.importInfo?.label||'')+'</p><ul class="issue-list">'+(state.importInfo?.notes||[]).map(x=>'<li>'+escape(x)+'</li>').join('')+'</ul>',()=>true,'關閉'),
   'close-modal': () => $('#modal').close(),
   'go-auto': () => navigate('auto'), 'go-data': () => navigate('data'),
@@ -502,12 +546,17 @@ window.addEventListener('hashchange', () => { page = Object.hasOwn(tabs, locatio
 async function init() {
   page = Object.hasOwn(tabs, location.hash.slice(1)) ? location.hash.slice(1) : 'manual';
   try {
-    await openStorage(); const record = await load();
+    await openStorage(runtime.channel==='public'?'course-scheduling-public-trial-v1':cloudMode?'course-scheduling-cloud-v1':undefined);
+    let record = await load();
+    lastRecord=record;
+    if(cloudMode){record=await cloud.bootstrap(record);if(record){lastRecord=record;await save(record);}}
     if (record) {
       const restored=restoreWorkspace(record);years=restored.years;state=clone(years[restored.activeYear].state);snapshots=clone(years[restored.activeYear].snapshots);versions=clone(years[restored.activeYear].versions||[]);revision=record.revision;lastSaved=record.savedAt;
     }else years[state.settings.academicYear]={state:clone(state),snapshots:[],versions:[]};
     storageStatus = '已儲存於此瀏覽器';
+    if(runtime.channel==='public'&&!record){state=demoState();years={[state.settings.academicYear]:{state:clone(state),snapshots:[],versions:[]}};persist();}
   } catch (e) { storageStatus = '儲存失敗'; toast('無法開啟本機資料：' + e.message, true); }
   render();
 }
+window.addEventListener('online',()=>cloud?.reconnect());
 init();

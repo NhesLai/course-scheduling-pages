@@ -41,7 +41,17 @@ textarea{font:inherit;resize:vertical;min-height:100px;border:1px solid #dce2da;
 .half-lesson .lesson-tools { opacity: 1; }
 .half-empty { border: 1px dashed #c9d9bc; border-radius: 5px; background: #f6faef; color: #69845a; min-height: 42px; padding: 7px 4px; font-size: 13px; }
 .half-empty:hover { background: #e9f2de; }
+.channel-banner,.cloud-banner { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 13px 30px; font-size: 15px; line-height: 1.7; border-bottom: 1px solid #d8e5cd; }
+.channel-banner { background: #ecf3ff; color: #3c587a; }
+.cloud-banner { background: #edf5e9; color: #426839; }
+.channel-banner .btn:first-of-type,.cloud-banner .btn:first-of-type { margin-left: auto; }
+.release-info { font-size: 13px; color: #697c65; margin-left: 8px; }
+footer { flex-wrap: wrap; }
+footer a + a { margin-left: 10px; }
+.backup-json { min-height: 220px; width: 100%; font-size: 14px; }
+@media(max-width:700px) { .channel-banner,.cloud-banner { padding: 12px 17px; } .channel-banner .btn:first-of-type,.cloud-banner .btn:first-of-type { margin-left: 0; } }
 @media print {
+  .channel-banner,.cloud-banner { display: none!important; }
   .half-empty { display: none!important; }
   .class-board .half-lesson { min-height: 44px; height: auto; }
   .class-board .half-lesson .lesson-main { min-height: 42px; padding: 4px; }
