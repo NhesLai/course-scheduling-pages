@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from 'jose';
 import { createWorker } from '../server/worker.js';
 import { verifyOwner } from '../server/auth.js';
+import { passwordHash, verifySession } from '../server/password-auth.js';
 import { validateManifest } from '../server/manifest.js';
 import { CloudSync, hashDocument, packWorkspace, unpackWorkspace } from '../src/cloud-sync.js';
 import { demoState, clone } from '../src/engine.js';
@@ -13,6 +14,7 @@ import { createYearState } from '../src/workspace.js';
 function database() {
   const sqlite = new DatabaseSync(':memory:');
   sqlite.exec(readFileSync(new URL('../migrations/0001_cloud_storage.sql', import.meta.url), 'utf8'));
+  sqlite.exec(readFileSync(new URL('../migrations/0002_admin_login.sql', import.meta.url), 'utf8'));
   return { sqlite, prepare(sql) { let args = []; return {
     bind(...values) { args = values; return this; },
     async first() { return sqlite.prepare(sql).get(...args) || null; },
@@ -34,7 +36,7 @@ async function stage(request, packed) {
 }
 
 test('Access requires a signed, unexpired owner token with the expected audience', async () => {
-  const env = { ACCESS_TEAM_DOMAIN: 'https://school.cloudflareaccess.com', ACCESS_AUD: 'school-app', OWNER_EMAIL: 'owner@example.com' };
+  const env = { AUTH_MODE:'access', ACCESS_TEAM_DOMAIN: 'https://school.cloudflareaccess.com', ACCESS_AUD: 'school-app', OWNER_EMAIL: 'owner@example.com' };
   const { publicKey, privateKey } = await generateKeyPair('RS256');
   const jwk = await exportJWK(publicKey); jwk.kid = 'test-key';
   const resolver = createLocalJWKSet({ keys: [jwk] });
@@ -49,6 +51,49 @@ test('Access requires a signed, unexpired owner token with the expected audience
   await assert.rejects(verifyOwner(req(await sign('owner@example.com')), { ...env, ACCESS_AUD: '' }, resolver), { status: 503 });
   const anonymous = await createWorker().fetch(req(), env);
   assert.equal(anonymous.status, 401);
+});
+
+test('private admin login verifies the key, signs a secure session, blocks CSRF and logs out', async () => {
+  const DB = database(), worker = createWorker();
+  const password = 'a-test-only-login-key-with-32-characters';
+  const env = { DB, OWNER_EMAIL:'owner@example.com', SESSION_SECRET:'test-only-session-secret-1234567890-abcdef', ADMIN_PASSWORD_HASH:await passwordHash(password) };
+  const request = (path, options={}) => worker.fetch(new Request('https://school.example' + path, options), env);
+  const login = (key, extra={}) => request('/login', {method:'POST', headers:{Origin:'https://school.example','Content-Type':'application/x-www-form-urlencoded',...extra}, body:new URLSearchParams({email:env.OWNER_EMAIL,password:key})});
+  assert.equal((await request('/api/workspace')).status, 401);
+  assert.equal((await login('wrong-key-1234567890')).status, 401);
+  assert.equal((await login(password,{Origin:'https://foreign.example'})).status, 403);
+  const result = await login(password);
+  assert.equal(result.status, 303);
+  const cookie = result.headers.get('Set-Cookie');
+  assert.match(cookie, /__Host-scheduling_session=/); assert.match(cookie, /HttpOnly; Secure; SameSite=Strict/);
+  const session = {headers:{Cookie:cookie.split(';')[0]}};
+  assert.equal((await request('/api/workspace',session)).status,200);
+  assert.equal((await (await request('/api/session',session)).json()).email,env.OWNER_EMAIL);
+  await assert.rejects(verifySession(new Request('https://school.example/api/session',session),{...env,SESSION_SECRET:'a-different-session-secret-1234567890'}),{status:401});
+  await assert.rejects(verifySession(new Request('https://school.example/api/session',session),{...env,OWNER_EMAIL:'another@example.com'}),{status:401});
+  const logout=await request('/logout',{method:'POST',headers:{Origin:'https://school.example',Cookie:cookie}});
+  assert.match(logout.headers.get('Set-Cookie'), /Max-Age=0/);
+  assert.equal((await request('/api/workspace')).status,401);
+  const page=await request('/login');
+  assert.equal(page.headers.get('Cache-Control'),'no-store');
+  assert.match(page.headers.get('Content-Security-Policy'),/frame-ancestors 'none'/);
+  assert.equal((await createWorker().fetch(new Request('https://school.example/api/workspace'),{})).status,503);
+  DB.sqlite.close();
+});
+
+test('admin login rate limits guesses and rejects expired or altered session cookies', async () => {
+  const DB=database(),worker=createWorker(),password='test-key-abcdefghijklmnopqrstuvwx';
+  const env={DB,OWNER_EMAIL:'owner@example.com',SESSION_SECRET:'test-only-session-secret-1234567890-abcdef',ADMIN_PASSWORD_HASH:await passwordHash(password)};
+  const login=()=>worker.fetch(new Request('https://school.example/login',{method:'POST',headers:{Origin:'https://school.example','Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({email:env.OWNER_EMAIL,password:'incorrect-key-123456789'})}),env);
+  for(let i=0;i<10;i++)assert.equal((await login()).status,401);
+  assert.equal((await login()).status,429);
+  const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(env.SESSION_SECRET),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const now=Math.floor(Date.now()/1000),payload=Buffer.from(JSON.stringify({email:env.OWNER_EMAIL,iat:now-30000,exp:now-1200})).toString('base64url');
+  const signature=Buffer.from(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(payload))).toString('base64url');
+  const request=token=>new Request('https://school.example/api/session',{headers:{Cookie:'__Host-scheduling_session='+token}});
+  await assert.rejects(verifySession(request(payload+'.'+signature),env),{status:401});
+  await assert.rejects(verifySession(request(payload+'.forged-signature'),env),{status:401});
+  DB.sqlite.close();
 });
 
 test('D1 publishes complete manifests atomically and refuses stale device writes', async () => {
