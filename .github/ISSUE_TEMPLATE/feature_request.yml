@@ -1,0 +1,18 @@
+name: 功能建議
+description: 建議排課系統的新功能或改善操作
+title: "[建議] "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解決的排課情境
+      description: 請說明目前操作遇到的困難。
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 希望的操作方式
+    validations:
+      required: true
