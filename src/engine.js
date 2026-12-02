@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Browser-only scheduling domain. All placements use these same hard constraints.
+import { identityKey } from './teacher-identity.js';
 export const WEEK = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
 export const COLORS = ['#5679b1', '#b78345', '#648e74', '#ae7291', '#8182b5', '#4d969a', '#b46d60', '#7d8c4c'];
 export const uid = () => globalThis.crypto.randomUUID();
@@ -180,8 +181,14 @@ export function validateState(input) {
       if (key === 'classes') {
         result.grade = int(row.grade || ('一二三四五六'.indexOf(result.name[0]) + 1 || 1), 1, 6, '國小年級');
         result.homeroomTeacherId = row.homeroomTeacherId ? id(row.homeroomTeacherId) : '';
+        if (row.homeroomSubjectIds && (!Array.isArray(row.homeroomSubjectIds) || row.homeroomSubjectIds.length > 100)) fail('導師授課科目格式錯誤。');
+        result.homeroomSubjectIds = [...new Set((row.homeroomSubjectIds || []).map(id))];
       }
       if (key === 'teachers') {
+        if (row.code != null && (typeof row.code !== 'string' || row.code.length > 40 || /[\u0000-\u001f\u007f]/.test(row.code))) fail('教師編號須為 40 字以內的文字。');
+        result.code = (row.code || '').normalize('NFKC').trim();
+        if (row.subjectIds && (!Array.isArray(row.subjectIds) || row.subjectIds.length > 100)) fail('教師任教科目格式錯誤。');
+        result.subjectIds = [...new Set((row.subjectIds || []).map(id))];
         result.role = typeof row.role === 'string' && row.role.length <= 20 ? row.role : '任課';
         const half = (v, label) => { if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 35 || !Number.isInteger(v * 2)) fail(`${label}須為 0–35 的整數或半節。`); return v; };
         result.baseHours = row.baseHours == null ? null : half(row.baseHours, '基本節數');
@@ -196,6 +203,9 @@ export function validateState(input) {
     if (!['assignments', 'lessons'].includes(key) && new Set(state[key].map(x => x.name)).size !== state[key].length) fail('相同類別的名稱不可重複。');
   }
   for (const c of state.classes) if (c.homeroomTeacherId && !entity(state, 'teachers', c.homeroomTeacherId)) fail('班級導師引用了不存在的教師。');
+  const teacherCodes = state.teachers.filter(t => t.code).map(t => identityKey(t.code));
+  if (new Set(teacherCodes).size !== teacherCodes.length) fail('教師編號不可重複。');
+  for (const row of [...state.teachers, ...state.classes]) for (const subjectId of row.subjectIds || row.homeroomSubjectIds || []) if (!entity(state, 'subjects', subjectId)) fail('任教科目引用了不存在的科目。');
   const system = input.system || defaultSystem();
   const reasons = key => {
     const items = system.overtimeReasons?.[key];

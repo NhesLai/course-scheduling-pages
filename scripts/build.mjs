@@ -10,7 +10,7 @@ const runtime = { channel: target, storage: target === 'cloud' ? 'd1' : 'local',
 if (!dist.endsWith(`${process.platform === 'win32' ? '\\' : '/'}dist`)) throw new Error('Invalid output directory');
 await rm(dist, { recursive: true, force: true });
 await mkdir(dist, { recursive: true });
-for (const file of ['index.html', 'favicon.svg', 'src', 'LICENSE', 'NOTICE.md', 'README.md']) await cp(file, resolve(dist, file), { recursive: true });
+for (const file of ['index.html', 'favicon.svg', 'src', 'templates', 'LICENSE', 'NOTICE.md', 'README.md']) await cp(file, resolve(dist, file), { recursive: true });
 await writeFile(resolve(dist, 'src/runtime-config.js'), `export default ${JSON.stringify(runtime)};\n`);
 await writeFile(resolve(dist, 'release.json'), JSON.stringify({ version: pkg.version, sourceSha, target, builtAt: new Date().toISOString() }, null, 2));
 const scripts = (await readdir('src')).filter(name => name.endsWith('.js') || name.endsWith('.css')).sort();

@@ -1,4 +1,4 @@
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -14,7 +14,8 @@ const config = JSON.parse(await readFile('.cloudflare.local.json', 'utf8').catch
 const authMode = config.authMode || 'password';
 if (!/^[a-f0-9-]{36}$/.test(config.databaseId || '') || !['password', 'access'].includes(authMode) || !/^[^@\s]+@[^@\s]+$/.test(config.ownerEmail || '') || (authMode === 'access' && (!/^https:\/\/[a-zA-Z0-9-]+\.cloudflareaccess\.com$/.test(config.teamDomain || '') || !config.audience))) throw new Error('Cloudflare 正式版連線設定不完整。');
 run(['--check', 'src/app.js']);
-run(['--test', ...(process.platform === 'win32' ? ['--test-isolation=none'] : []), 'tests/cloud.test.mjs', 'tests/combined-weeks.test.mjs', 'tests/engine.test.mjs', 'tests/management.test.mjs', 'tests/years-weeks.test.mjs']);
+const tests = (await readdir('tests')).filter(name => name.endsWith('.test.mjs')).sort().map(name => `tests/${name}`);
+run(['--test', ...(process.platform === 'win32' ? ['--test-isolation=none'] : []), ...tests]);
 run(['scripts/build.mjs', '--target=cloud'], { ...process.env, SOURCE_COMMIT: sha });
 const wrangler = JSON.parse(await readFile('wrangler.jsonc', 'utf8'));
 Object.assign(wrangler, { main: resolve('server/worker.js'), ...(config.accountId ? { account_id: config.accountId } : {}), vars: { AUTH_MODE:authMode, OWNER_EMAIL: config.ownerEmail, ...(authMode === 'access' ? { ACCESS_TEAM_DOMAIN:config.teamDomain, ACCESS_AUD:config.audience } : {}) } });
