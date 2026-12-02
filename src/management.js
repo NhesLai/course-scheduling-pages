@@ -56,7 +56,7 @@ export function syncCurriculum(state, grade, overwrite = false) {
       for (const a of old) affected.add(a.id);
       next.assignments = next.assignments.filter(a => !affected.has(a.id));
       const teacherIds = [...new Set(old.map(a => a.teacherId).filter(Boolean))];
-      const teacherId = teacherIds.length === 1 ? teacherIds[0] : '';
+      const teacherId = teacherIds.length === 1 ? teacherIds[0] : c.homeroomSubjectIds?.includes(r.subjectId) ? c.homeroomTeacherId : '';
       const whole = Math.floor(r.hours);
       if (whole) next.assignments.push({ id: uid(), classId: c.id, subjectId: r.subjectId, teacherId, roomId: '', hours: whole, block: 1, week: 'both' });
       if (r.hours % 1) next.assignments.push({ id: uid(), classId: c.id, subjectId: r.subjectId, teacherId, roomId: '', hours: 1, block: 1, week: r.halfWeek });
